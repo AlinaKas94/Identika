@@ -1,0 +1,1303 @@
+/**
+ * Identika Web — Main Application Controller
+ * Ports ComparisonViewModel.kt + Compose UI components cleanly to vanilla ES modules.
+ */
+
+import {
+  clamp,
+  createThumbnailDataUrl,
+  decodeOrientedImage,
+  defaultPortraitCropNorm,
+  renderCroppedPortrait,
+} from './engine/imageUtil.js';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js';
+import {
+  copyCardImageToClipboard,
+  copyTextToClipboard,
+  downloadCardPng,
+  ensureCardFontsLoaded,
+  formatTraitBreakdownText,
+  renderHorizontalCard,
+  shareCardImage,
+} from './engine/cardExporter.js';
+
+const STORAGE_KEYS = {
+  theme: 'identika.themeMode',
+  cardTheme: 'identika.cardThemeMode',
+  engine: 'identika.engineMode',
+};
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 37; // r = 37 in index.html SVG
+
+const ICONS = {
+  addPhoto:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 20H4V6h9V4H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-9h-2v9zm-7.79-3.17-1.96-2.36L5.5 18h11l-3.54-4.71zM20 4V1h-2v3h-3c.01.01 0 2 0 2h3v2.99c.01.01 2 0 2 0V6h3V4h-3z"/></svg>',
+  tune:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>',
+  error:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"/></svg>',
+  info:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg>',
+  copy:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>',
+  check:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>',
+  hub:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 16l-4-4V8.82C14.16 8.4 15 7.3 15 6c0-1.66-1.34-3-3-3S9 4.34 9 6c0 1.3.84 2.4 2 2.82V12l-4 4H3v5h5v-3.05l4-4.2 4 4.2V21h5v-5h-4z"/></svg>',
+  arch:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.36 18.78 6.61 21l1.62-1.54 2.77-7.6c-.68-.17-1.28-.51-1.77-.98l-2.87 7.9zm8.41-7.9c-.49.47-1.1.81-1.77.98l2.77 7.6L17.39 21l.26-2.22-2.88-7.9zM15 8c0-1.3-.84-2.4-2-2.82V3h-2v2.18C9.84 5.6 9 6.7 9 8c0 1.66 1.34 3 3 3s3-1.34 3-3zm-3 1c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/></svg>',
+  add:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>',
+  themeAuto:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.85 12.65h2.3L12 9l-1.15 3.65zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69zM14.3 16l-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9h-1.9z"/></svg>',
+  themeLight:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1zM5.99 4.58a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0s.39-1.03 0-1.41L5.99 4.58zm12.37 12.37a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0a.996.996 0 0 0 0-1.41l-1.06-1.06zm1.06-10.96a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06zM7.05 18.36a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06z"/></svg>',
+  themeDark:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>',
+  person:
+    '<svg class="slot-placeholder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.9c1.16 0 2.1.94 2.1 2.1s-.94 2.1-2.1 2.1S9.9 9.16 9.9 8s.94-2.1 2.1-2.1m0 9c2.97 0 6.1 1.46 6.1 2.1v1.1H5.9V17c0-.64 3.13-2.1 6.1-2.1M12 4C9.79 4 8 5.79 8 8s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm0 9c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4z"/></svg>',
+};
+
+const faceEngine = new WebFaceEngine();
+
+const state = {
+  persons: [],
+  activePair: null, // "idA::idB"
+  results: new Map(),
+  engineMode: loadPref(STORAGE_KEYS.engine, 'ARCFACE'),
+  arcFaceAvailable: true,
+  themeMode: loadPref(STORAGE_KEYS.theme, 'SYSTEM'),
+  cardThemeMode: loadPref(STORAGE_KEYS.cardTheme, 'LIGHT'),
+  editingPersonId: null,
+  replaceTargetId: null,
+  nextPersonNumber: 1,
+  processingQueue: Promise.resolve(),
+  copiedTraitsRecently: false,
+  copiedTraitsTimer: null,
+  analyzingStatusText: 'Аналізуємо портрети…',
+};
+
+// Crop editor scratch state
+let cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
+let cropDragging = false;
+let cropDragStart = { x: 0, y: 0, offsetX: 0, offsetY: 0 };
+let resetCropGestures = () => {};
+let snackbarTimer = null;
+const exportCanvas = document.createElement('canvas');
+
+// Cached DOM elements
+const els = {
+  btnClearAll: document.getElementById('btn-clear-all'),
+  btnThemeToggle: document.getElementById('btn-theme-toggle'),
+  themeIconSlot: document.getElementById('theme-icon-slot'),
+  btnInfo: document.getElementById('btn-info'),
+  slotFirst: document.getElementById('slot-first'),
+  slotSecond: document.getElementById('slot-second'),
+  scoreBadge: document.getElementById('score-badge'),
+  scoreRingProgress: document.getElementById('score-ring-progress'),
+  scoreBadgeSpinner: document.getElementById('score-badge-spinner'),
+  scoreBadgeValue: document.getElementById('score-badge-value'),
+  scoreNumber: document.getElementById('score-number'),
+  engineToggleMobile: document.getElementById('engine-toggle-mobile'),
+  engineToggleDesktop: document.getElementById('engine-toggle-desktop'),
+  pairSwitcherSection: document.getElementById('pair-switcher-section'),
+  pairSwitcherRow: document.getElementById('pair-switcher-row'),
+  addThirdWrap: document.getElementById('add-third-wrap'),
+  btnAddThird: document.getElementById('btn-add-third'),
+  detailsArea: document.getElementById('details-area'),
+  exportBar: document.getElementById('export-bar'),
+  btnCopyCard: document.getElementById('btn-copy-card'),
+  btnSaveCard: document.getElementById('btn-save-card'),
+  btnPreviewCard: document.getElementById('btn-preview-card'),
+  dropOverlay: document.getElementById('drop-overlay'),
+  inputMulti: document.getElementById('input-multi-photo'),
+  inputReplace: document.getElementById('input-replace-photo'),
+  snackbar: document.getElementById('snackbar'),
+  cropModal: document.getElementById('crop-modal'),
+  cropFrame: document.getElementById('crop-canvas-frame'),
+  cropCanvas: document.getElementById('crop-preview-canvas'),
+  cropZoomSlider: document.getElementById('crop-zoom-slider'),
+  cropZoomReadout: document.getElementById('crop-zoom-readout'),
+  cropAutoBtn: document.getElementById('crop-auto-btn'),
+  cropLabelInput: document.getElementById('crop-label-input'),
+  cropReplaceBtn: document.getElementById('crop-replace-btn'),
+  cropRemoveBtn: document.getElementById('crop-remove-btn'),
+  cropSaveBtn: document.getElementById('crop-save-btn'),
+  cropCloseBtn: document.getElementById('crop-close-btn'),
+  previewModal: document.getElementById('preview-modal'),
+  previewCanvas: document.getElementById('card-preview-canvas'),
+  previewCloseBtn: document.getElementById('preview-close-btn'),
+  chipCardLight: document.getElementById('chip-card-light'),
+  chipCardDark: document.getElementById('chip-card-dark'),
+  sheetCopyBtn: document.getElementById('sheet-copy-btn'),
+  sheetSaveBtn: document.getElementById('sheet-save-btn'),
+  sheetShareBtn: document.getElementById('sheet-share-btn'),
+  aboutModal: document.getElementById('about-modal'),
+  aboutCloseBtn: document.getElementById('about-close-btn'),
+  aboutDoneBtn: document.getElementById('about-done-btn'),
+  aboutLiveMetrics: document.getElementById('about-live-metrics'),
+  engineStatusBox: document.getElementById('engine-status-box'),
+};
+
+function loadPref(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function pairKeyOf(a, b) {
+  return a <= b ? `${a}::${b}` : `${b}::${a}`;
+}
+
+function getActiveFirst() {
+  if (state.activePair) {
+    const [idA] = state.activePair.split('::');
+    const found = state.persons.find((p) => p.id === idA);
+    if (found) return found;
+  }
+  return state.persons[0] || null;
+}
+
+function getActiveSecond() {
+  if (state.activePair) {
+    const [, idB] = state.activePair.split('::');
+    const found = state.persons.find((p) => p.id === idB);
+    if (found) return found;
+  }
+  return state.persons[1] || null;
+}
+
+function getActiveResult() {
+  const a = getActiveFirst();
+  const b = getActiveSecond();
+  if (!a || !b) return null;
+  return state.results.get(pairKeyOf(a.id, b.id)) || null;
+}
+
+function effectiveDarkTheme() {
+  if (state.themeMode === 'DARK') return true;
+  if (state.themeMode === 'LIGHT') return false;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function applyTheme() {
+  const isDark = effectiveDarkTheme();
+  document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  const metaTheme = document.getElementById('meta-theme-color');
+  if (metaTheme) metaTheme.setAttribute('content', isDark ? '#0d0f14' : '#f7f8fa');
+  const icon =
+    state.themeMode === 'LIGHT'
+      ? ICONS.themeLight
+      : state.themeMode === 'DARK'
+        ? ICONS.themeDark
+        : ICONS.themeAuto;
+  const label =
+    state.themeMode === 'LIGHT'
+      ? 'Світла тема'
+      : state.themeMode === 'DARK'
+        ? 'Темна тема'
+        : 'Системна тема';
+  els.themeIconSlot.innerHTML = icon;
+  els.btnThemeToggle.title = label;
+}
+
+function syncBodyScrollLock() {
+  const anyOpen =
+    !els.cropModal.classList.contains('hidden') ||
+    !els.previewModal.classList.contains('hidden') ||
+    !els.aboutModal.classList.contains('hidden');
+  document.body.classList.toggle('modal-open', anyOpen);
+}
+
+function showSnackbar(message) {
+  const exportVisible = !els.exportBar.classList.contains('hidden');
+  els.snackbar.style.bottom = exportVisible
+    ? 'calc(88px + env(safe-area-inset-bottom))'
+    : 'calc(24px + env(safe-area-inset-bottom))';
+  els.snackbar.textContent = message;
+  els.snackbar.classList.add('visible');
+  clearTimeout(snackbarTimer);
+  snackbarTimer = setTimeout(() => {
+    els.snackbar.classList.remove('visible');
+  }, 2600);
+}
+
+function openMultiPicker() {
+  els.inputMulti.value = '';
+  els.inputMulti.click();
+}
+
+function openReplacePicker(personId) {
+  state.replaceTargetId = personId;
+  els.inputReplace.value = '';
+  els.inputReplace.click();
+}
+
+function makeId() {
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  return `p_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function addFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+  if (!files.length) return;
+
+  const newEntries = files.map((file) => ({
+    id: makeId(),
+    file,
+    label: `Особа ${state.nextPersonNumber++}`,
+    sourceCanvas: null,
+    croppedCanvas: null,
+    croppedUrl: null,
+    thumbUrl: null,
+    autoCropRectNorm: null,
+    adjustment: { scale: 1, offsetX: 0, offsetY: 0 },
+    features: null,
+    status: 'ANALYZING',
+  }));
+
+  state.persons.push(...newEntries);
+  if (!state.activePair && state.persons.length >= 2) {
+    state.activePair = pairKeyOf(state.persons[0].id, state.persons[1].id);
+  }
+  renderAll();
+
+  for (const entry of newEntries) {
+    enqueuePersonAnalysis(entry);
+  }
+}
+
+function replacePersonFile(personId, file) {
+  const person = state.persons.find((p) => p.id === personId);
+  if (!person || !file) return;
+
+  if (person.croppedUrl) URL.revokeObjectURL(person.croppedUrl);
+  person.file = file;
+  person.sourceCanvas = null;
+  person.croppedCanvas = null;
+  person.croppedUrl = null;
+  person.thumbUrl = null;
+  person.autoCropRectNorm = null;
+  person.adjustment = { scale: 1, offsetX: 0, offsetY: 0 };
+  person.features = null;
+  person.status = 'ANALYZING';
+
+  for (const key of Array.from(state.results.keys())) {
+    if (key.includes(personId)) state.results.delete(key);
+  }
+
+  closeCropModal();
+  renderAll();
+  enqueuePersonAnalysis(person);
+}
+
+function removePerson(personId) {
+  const idx = state.persons.findIndex((p) => p.id === personId);
+  if (idx === -1) return;
+  const [removed] = state.persons.splice(idx, 1);
+  if (removed.croppedUrl) URL.revokeObjectURL(removed.croppedUrl);
+
+  for (const key of Array.from(state.results.keys())) {
+    if (key.includes(personId)) state.results.delete(key);
+  }
+
+  if (state.persons.length < 2) {
+    state.activePair = null;
+    closePreviewModal();
+  } else if (state.activePair) {
+    const [a, b] = state.activePair.split('::');
+    const valid = state.persons.some((p) => p.id === a) && state.persons.some((p) => p.id === b);
+    if (!valid) {
+      state.activePair = pairKeyOf(state.persons[0].id, state.persons[1].id);
+    }
+  }
+  if (!state.persons.length) {
+    state.nextPersonNumber = 1;
+  }
+
+  closeCropModal();
+  renderAll();
+}
+
+function clearAll() {
+  for (const p of state.persons) {
+    if (p.croppedUrl) URL.revokeObjectURL(p.croppedUrl);
+  }
+  state.persons = [];
+  state.results.clear();
+  state.activePair = null;
+  state.nextPersonNumber = 1;
+  closeCropModal();
+  closePreviewModal();
+  renderAll();
+}
+
+function enqueuePersonAnalysis(person) {
+  state.processingQueue = state.processingQueue
+    .then(() => analyzePerson(person))
+    .catch((err) => console.error('Queue error:', err));
+}
+
+async function analyzePerson(person) {
+  // Check person wasn't removed while waiting in queue
+  if (!state.persons.includes(person)) return;
+
+  let sourceCanvas;
+  try {
+    sourceCanvas = await decodeOrientedImage(person.file);
+  } catch (err) {
+    console.warn('Decode failed:', err);
+    if (!state.persons.includes(person)) return;
+    person.status = 'DECODE_ERROR';
+    renderAll();
+    return;
+  }
+
+  if (!state.persons.includes(person)) return;
+  person.sourceCanvas = sourceCanvas;
+
+  const updateAnalyzingStatus = (msg) => {
+    state.analyzingStatusText = msg;
+    const statusEl = document.getElementById('analyzing-status-text');
+    if (statusEl) statusEl.textContent = msg;
+  };
+
+  let analysis = null;
+  try {
+    analysis = await faceEngine.analyzeCanvas(sourceCanvas, updateAnalyzingStatus);
+  } catch (err) {
+    console.warn('Face analysis error:', err);
+    if (!state.persons.includes(person)) return;
+    const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
+    await applyCroppedCanvas(person, sourceCanvas, fallbackRect, { scale: 1, offsetX: 0, offsetY: 0 });
+    person.status = 'NO_FACE';
+    showSnackbar('Не вдалося завантажити модуль виявлення обличчя. Перевірте інтернет-зʼєднання.');
+    renderAll();
+    return;
+  }
+
+  if (!state.persons.includes(person)) return;
+
+  if (!analysis) {
+    const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
+    await applyCroppedCanvas(person, sourceCanvas, fallbackRect, { scale: 1, offsetX: 0, offsetY: 0 });
+    person.status = 'NO_FACE';
+    renderAll();
+    return;
+  }
+
+  await applyCroppedCanvas(person, sourceCanvas, analysis.autoCropRectNorm, {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  });
+  person.features = analysis.features;
+  person.status = 'READY';
+
+  if (!analysis.arcFaceAvailable && state.arcFaceAvailable) {
+    state.arcFaceAvailable = false;
+    state.engineMode = 'GEOMETRY_HOG';
+    showSnackbar('Модель ArcFace недоступна у цьому браузері — використовується порівняння за рисами.');
+  }
+
+  recomputeAllPairs(false);
+  state.analyzingStatusText = 'Аналізуємо портрети…';
+  renderAll();
+  if (!els.previewModal.classList.contains('hidden')) {
+    refreshPreviewCanvas();
+  }
+}
+
+async function applyCroppedCanvas(person, sourceCanvas, baseRect, adjustment) {
+  const cropped = renderCroppedPortrait(sourceCanvas, baseRect, adjustment);
+  person.autoCropRectNorm = baseRect;
+  person.croppedCanvas = cropped;
+  person.thumbUrl = createThumbnailDataUrl(cropped);
+  if (person.croppedUrl) URL.revokeObjectURL(person.croppedUrl);
+  person.croppedUrl = cropped.toDataURL('image/jpeg', 0.92);
+}
+
+function recomputeAllPairs(forceRecompute) {
+  const ready = state.persons.filter((p) => p.features);
+  if (ready.length < 2) return;
+  if (forceRecompute) state.results.clear();
+
+  for (let i = 0; i < ready.length; i++) {
+    for (let j = i + 1; j < ready.length; j++) {
+      const a = ready[i];
+      const b = ready[j];
+      const key = pairKeyOf(a.id, b.id);
+      if (forceRecompute || !state.results.has(key)) {
+        state.results.set(key, faceEngine.compare(key, a.features, b.features, state.engineMode));
+      }
+    }
+  }
+}
+
+function setEngineMode(mode) {
+  if (mode === 'ARCFACE' && !state.arcFaceAvailable) {
+    showSnackbar('Модель ArcFace недоступна — використовується порівняння за рисами.');
+    return;
+  }
+  if (state.engineMode === mode) return;
+  state.engineMode = mode;
+  savePref(STORAGE_KEYS.engine, mode);
+  recomputeAllPairs(true);
+  renderAll();
+  if (!els.previewModal.classList.contains('hidden')) {
+    refreshPreviewCanvas();
+  }
+}
+
+function renderAll() {
+  els.btnClearAll.classList.toggle('hidden', state.persons.length === 0);
+
+  const first = getActiveFirst();
+  const second = getActiveSecond();
+  const result = getActiveResult();
+
+  renderSlot(els.slotFirst, first, 'Особа 1');
+  renderSlot(els.slotSecond, second, 'Особа 2');
+  renderScoreBadge(first, second, result);
+  renderEngineToggle(els.engineToggleMobile);
+  renderEngineToggle(els.engineToggleDesktop);
+  renderPairSwitcher();
+  renderDetailsArea(first, second, result);
+
+  els.exportBar.classList.toggle('hidden', !result);
+}
+
+function renderSlot(container, person, placeholderLabel) {
+  if (!person) {
+    const isTouchOnly = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    const hint = isTouchOnly ? 'Натисніть, щоб обрати' : 'Натисніть або перетягніть';
+    container.innerHTML = `
+      <button type="button" class="slot-empty-btn">
+        <span class="slot-empty-icon">${ICONS.addPhoto}</span>
+        <span class="slot-empty-title">${escapeHtml(placeholderLabel)}</span>
+        <span class="slot-empty-sub">${hint}</span>
+      </button>
+      <div class="slot-label-spacer"></div>
+    `;
+    container.querySelector('button').addEventListener('click', openMultiPicker);
+    return;
+  }
+
+  let overlay = '';
+  if (person.status === 'ANALYZING') {
+    overlay = `<div class="slot-analyzing-overlay"><div class="spinner"></div></div>`;
+  } else if (person.status === 'NO_FACE' || person.status === 'DECODE_ERROR') {
+    const label = person.status === 'NO_FACE' ? 'Обличчя не знайдено' : 'Помилка файлу';
+    overlay = `<div class="slot-status-pill">${ICONS.error}<span>${label}</span></div>`;
+  } else if (person.status === 'READY') {
+    overlay = `<span class="slot-crop-chip" title="Підправити кадр">${ICONS.tune}</span>`;
+  }
+
+  const media = person.croppedUrl
+    ? `<img src="${person.croppedUrl}" alt="Портрет: ${escapeHtml(person.label)}" />`
+    : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">${ICONS.person}</div>`;
+
+  container.innerHTML = `
+    <button type="button" class="slot-filled-btn" aria-label="Налаштувати портрет: ${escapeHtml(person.label)}">
+      ${media}
+      ${overlay}
+    </button>
+    <div class="slot-label">${escapeHtml(person.label)}</div>
+  `;
+  container.querySelector('button').addEventListener('click', () => openCropModal(person.id));
+}
+
+function renderScoreBadge(first, second, result) {
+  const showGauge =
+    Boolean(result) ||
+    (first?.status === 'ANALYZING' && Boolean(second)) ||
+    (second?.status === 'ANALYZING' && Boolean(first));
+
+  els.scoreBadge.classList.toggle('hidden', !showGauge);
+  if (!showGauge) return;
+
+  if (!result) {
+    els.scoreBadgeSpinner.classList.remove('hidden');
+    els.scoreBadgeValue.classList.add('hidden');
+    els.scoreRingProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE);
+    return;
+  }
+
+  els.scoreBadgeSpinner.classList.add('hidden');
+  els.scoreBadgeValue.classList.remove('hidden');
+  els.scoreNumber.textContent = String(result.overallPercent);
+  const offset = RING_CIRCUMFERENCE * (1 - clamp(result.overallPercent, 0, 100) / 100);
+  requestAnimationFrame(() => {
+    els.scoreRingProgress.style.strokeDashoffset = String(offset);
+  });
+}
+
+function renderEngineToggle(mount) {
+  const arcActive = state.engineMode === 'ARCFACE';
+  mount.innerHTML = `
+    <div class="engine-toggle" role="radiogroup" aria-label="Метод порівняння">
+      <button type="button" class="engine-opt ${arcActive ? 'active' : ''}" data-mode="ARCFACE"
+        ${state.arcFaceAvailable ? '' : 'disabled'} data-testid="engine_toggle_arcface">
+        ${ICONS.hub}
+        <span>ArcFace</span>
+      </button>
+      <button type="button" class="engine-opt ${!arcActive ? 'active' : ''}" data-mode="GEOMETRY_HOG"
+        data-testid="engine_toggle_hog">
+        ${ICONS.arch}
+        <span>За рисами</span>
+      </button>
+    </div>
+  `;
+  mount.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => setEngineMode(btn.dataset.mode));
+  });
+}
+
+function renderPairSwitcher() {
+  const count = state.persons.length;
+  els.addThirdWrap.classList.toggle('hidden', count !== 2);
+  els.pairSwitcherSection.classList.toggle('hidden', count < 3);
+  if (count < 3) return;
+
+  const chips = [];
+  for (let i = 0; i < count; i++) {
+    for (let j = i + 1; j < count; j++) {
+      const a = state.persons[i];
+      const b = state.persons[j];
+      const key = pairKeyOf(a.id, b.id);
+      const isSelected = state.activePair === key;
+      const score = state.results.get(key)?.overallPercent;
+      chips.push(`
+        <button type="button" class="pair-chip ${isSelected ? 'active' : ''}" data-pair="${key}" role="tab" aria-selected="${isSelected}">
+          <span class="pair-avatars">
+            ${a.thumbUrl ? `<img class="mini-avatar" src="${a.thumbUrl}" alt="" />` : '<span class="mini-avatar"></span>'}
+            ${b.thumbUrl ? `<img class="mini-avatar second" src="${b.thumbUrl}" alt="" />` : '<span class="mini-avatar second"></span>'}
+          </span>
+          <span>${i + 1}–${j + 1}</span>
+          ${typeof score === 'number' ? `<span class="pair-score">· ${score}%</span>` : ''}
+        </button>
+      `);
+    }
+  }
+  chips.push(`
+    <button type="button" class="pair-chip pair-chip-add" id="btn-pair-add-more">
+      ${ICONS.add}
+      <span>Додати</span>
+    </button>
+  `);
+
+  els.pairSwitcherRow.innerHTML = chips.join('');
+  els.pairSwitcherRow.querySelectorAll('[data-pair]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activePair = btn.dataset.pair;
+      renderAll();
+    });
+  });
+  document.getElementById('btn-pair-add-more')?.addEventListener('click', openMultiPicker);
+}
+
+function renderDetailsArea(first, second, result) {
+  const isAnalyzingAny = state.persons.some((p) => p.status === 'ANALYZING');
+  const decodeErr =
+    first?.status === 'DECODE_ERROR'
+      ? first
+      : second?.status === 'DECODE_ERROR'
+        ? second
+        : state.persons.find((p) => p.status === 'DECODE_ERROR');
+
+  if (result) {
+    const subtitle =
+      result.engineMode === 'ARCFACE'
+        ? 'Стислий розбір рис · за пропорціями зон'
+        : 'Стислий розбір рис';
+    const warningHtml = result.hasPoseWarning
+      ? `<div class="warning-banner">${ICONS.info}<span>Одне з фото повернуте вбік — точність може бути нижчою. Найкраще підходить знімок анфас.</span></div>`
+      : '';
+    const traitsHtml = result.traits
+      .map(
+        (t) => `
+        <div class="trait-row">
+          <div class="trait-row-head">
+            <span class="trait-name">${TRAIT_LABELS[t.category]}</span>
+            <span class="trait-pct">${t.scorePercent}%</span>
+          </div>
+          <div class="trait-bar-track">
+            <div class="trait-bar-fill" data-width="${t.scorePercent}"></div>
+          </div>
+          <div class="trait-desc">${escapeHtml(t.description)}</div>
+        </div>`
+      )
+      .join('');
+
+    els.detailsArea.innerHTML = `
+      <div class="card">
+        <div class="trait-head">
+          <div>
+            <h2 class="trait-verdict">${escapeHtml(result.verdict)}</h2>
+            <div class="trait-subtitle">${subtitle}</div>
+          </div>
+          <span class="score-pill">${result.overallPercent}%</span>
+        </div>
+        ${warningHtml}
+        <div class="traits-list">${traitsHtml}</div>
+        <hr class="divider" />
+        <p class="trait-summary">${escapeHtml(result.summary)}</p>
+        <div class="trait-actions">
+          <button type="button" id="btn-copy-traits" class="copy-pill ${state.copiedTraitsRecently ? 'copied' : ''}" data-testid="copy_traits_text_button">
+            ${state.copiedTraitsRecently ? ICONS.check : ICONS.copy}
+            <span>${state.copiedTraitsRecently ? 'Скопійовано' : 'Скопіювати текст'}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    // Animate progress bars
+    requestAnimationFrame(() => {
+      els.detailsArea.querySelectorAll('.trait-bar-fill').forEach((bar) => {
+        bar.style.width = `${bar.dataset.width}%`;
+      });
+    });
+
+    document.getElementById('btn-copy-traits')?.addEventListener('click', async () => {
+      const text = formatTraitBreakdownText(first.label, second.label, result);
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        state.copiedTraitsRecently = true;
+        showSnackbar('Розбір рис скопійовано в буфер обміну');
+        renderDetailsArea(first, second, result);
+        clearTimeout(state.copiedTraitsTimer);
+        state.copiedTraitsTimer = setTimeout(() => {
+          state.copiedTraitsRecently = false;
+          renderDetailsArea(getActiveFirst(), getActiveSecond(), getActiveResult());
+        }, 1600);
+      } else {
+        showSnackbar('Не вдалося скопіювати текст');
+      }
+    });
+    return;
+  }
+
+  if (decodeErr) {
+    els.detailsArea.innerHTML = `
+      <div class="error-card">
+        <h2 class="error-card-title">Не вдалося відкрити вибране фото</h2>
+        <p class="error-card-body">Перевірте файл зображення або спробуйте ще раз чи замініть фото.</p>
+        <div class="btn-row">
+          <button type="button" id="btn-retry-decode" class="btn btn-primary">Повторити</button>
+          <button type="button" id="btn-replace-decode" class="btn btn-outlined">Замінити фото</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-retry-decode')?.addEventListener('click', () => {
+      decodeErr.status = 'ANALYZING';
+      renderAll();
+      enqueuePersonAnalysis(decodeErr);
+    });
+    document.getElementById('btn-replace-decode')?.addEventListener('click', () => {
+      openReplacePicker(decodeErr.id);
+    });
+    return;
+  }
+
+  if (state.persons.length >= 2 && (first?.status === 'NO_FACE' || second?.status === 'NO_FACE')) {
+    els.detailsArea.innerHTML = `
+      <div class="error-card">
+        <h2 class="error-card-title">Обличчя не знайдено</h2>
+        <p class="error-card-body">Не вдалося знайти обличчя на одному з фото. Оберіть чіткіший портрет анфас.</p>
+      </div>
+    `;
+    return;
+  }
+
+  if (isAnalyzingAny) {
+    els.detailsArea.innerHTML = `
+      <div class="card analyzing-card">
+        <div class="spinner"></div>
+        <span id="analyzing-status-text">${escapeHtml(state.analyzingStatusText)}</span>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.persons.length === 1) {
+    els.detailsArea.innerHTML = `
+      <div class="card empty-card">
+        <p class="empty-card-sub">Додайте ще одне фото, щоб побачити відсоток схожості</p>
+        <button type="button" id="btn-add-second" class="btn btn-primary btn-block" data-testid="add_second_photo_button">
+          ${ICONS.addPhoto}
+          <span>Додати фото</span>
+        </button>
+      </div>
+    `;
+    document.getElementById('btn-add-second')?.addEventListener('click', openMultiPicker);
+    return;
+  }
+
+  els.detailsArea.innerHTML = `
+    <div class="card empty-card">
+      <h2 class="empty-card-title">Порівняйте портрети</h2>
+      <p class="empty-card-sub">Оберіть два або більше фото для швидкого порівняння рис і створення картки.</p>
+      <button type="button" id="btn-add-primary" class="btn btn-primary btn-block" data-testid="add_photo_primary_button">
+        ${ICONS.addPhoto}
+        <span>Обрати фото (2+)</span>
+      </button>
+      <div class="paste-hint">Підтримується перетягування файлів і вставка з буфера (Ctrl+V)</div>
+    </div>
+  `;
+  document.getElementById('btn-add-primary')?.addEventListener('click', openMultiPicker);
+}
+
+/* Crop Adjust Modal */
+function openCropModal(personId) {
+  const person = state.persons.find((p) => p.id === personId);
+  if (!person) return;
+  state.editingPersonId = personId;
+  cropDraft = { ...person.adjustment };
+  els.cropLabelInput.value = person.label;
+  els.cropZoomSlider.value = String(cropDraft.scale);
+  els.cropZoomReadout.textContent = `${cropDraft.scale.toFixed(1)}×`;
+  els.cropAutoBtn.disabled =
+    cropDraft.scale === 1 && cropDraft.offsetX === 0 && cropDraft.offsetY === 0;
+  drawCropPreview();
+  els.cropModal.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeCropModal() {
+  state.editingPersonId = null;
+  cropDragging = false;
+  resetCropGestures();
+  els.cropModal.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function drawCropPreview() {
+  const person = state.persons.find((p) => p.id === state.editingPersonId);
+  if (!person) return;
+  const ctx = els.cropCanvas.getContext('2d');
+  ctx.clearRect(0, 0, els.cropCanvas.width, els.cropCanvas.height);
+
+  if (person.sourceCanvas && person.autoCropRectNorm) {
+    const rendered = renderCroppedPortrait(
+      person.sourceCanvas,
+      person.autoCropRectNorm,
+      cropDraft
+    );
+    ctx.drawImage(rendered, 0, 0);
+  } else if (person.croppedCanvas) {
+    ctx.drawImage(person.croppedCanvas, 0, 0);
+  }
+}
+
+async function saveCropModal() {
+  const person = state.persons.find((p) => p.id === state.editingPersonId);
+  if (!person) return;
+  const cleanLabel = els.cropLabelInput.value.trim().slice(0, 24) || person.label;
+  person.label = cleanLabel;
+
+  const changed =
+    cropDraft.scale !== person.adjustment.scale ||
+    cropDraft.offsetX !== person.adjustment.offsetX ||
+    cropDraft.offsetY !== person.adjustment.offsetY;
+
+  person.adjustment = { ...cropDraft };
+  if (changed && person.sourceCanvas && person.autoCropRectNorm) {
+    await applyCroppedCanvas(person, person.sourceCanvas, person.autoCropRectNorm, person.adjustment);
+  }
+
+  closeCropModal();
+  renderAll();
+  if (!els.previewModal.classList.contains('hidden')) {
+    refreshPreviewCanvas();
+  }
+}
+
+/* 16:9 Card Preview Modal */
+function openPreviewModal() {
+  if (!getActiveResult()) return;
+  syncCardThemeChips();
+  refreshPreviewCanvas();
+  els.previewModal.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closePreviewModal() {
+  els.previewModal.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function syncCardThemeChips() {
+  els.chipCardLight.classList.toggle('active', state.cardThemeMode === 'LIGHT');
+  els.chipCardDark.classList.toggle('active', state.cardThemeMode === 'DARK');
+}
+
+async function refreshPreviewCanvas() {
+  const first = getActiveFirst();
+  const second = getActiveSecond();
+  const result = getActiveResult();
+  if (!first || !second || !result) return;
+  await ensureCardFontsLoaded();
+  renderHorizontalCard(els.previewCanvas, first, second, result, state.cardThemeMode);
+}
+
+async function renderCardForExport(usePreviewTheme) {
+  const first = getActiveFirst();
+  const second = getActiveSecond();
+  const result = getActiveResult();
+  if (!first || !second || !result) return null;
+  await ensureCardFontsLoaded();
+  const theme = usePreviewTheme
+    ? state.cardThemeMode
+    : effectiveDarkTheme()
+      ? 'DARK'
+      : 'LIGHT';
+  return renderHorizontalCard(exportCanvas, first, second, result, theme);
+}
+
+/* About Modal */
+function openAboutModal() {
+  const result = getActiveResult();
+  if (result) {
+    const methodLabel = result.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+    const timeBlock =
+      typeof result.metrics?.avgInferenceMs === 'number'
+        ? `<div><div class="metric-label">Час аналізу</div><div class="metric-value">${result.metrics.avgInferenceMs} мс</div></div>`
+        : '';
+    const altBlock =
+      result.metrics?.alternateModeLabel && typeof result.metrics?.alternateModePercent === 'number'
+        ? `<div class="about-alt-note">Метод «${result.metrics.alternateModeLabel}»: ${result.metrics.alternateModePercent}%</div>`
+        : '';
+    els.aboutLiveMetrics.innerHTML = `
+      <div class="about-metrics-head">
+        <span>Результат поточної пари</span>
+        <span>${methodLabel}</span>
+      </div>
+      <div class="about-metrics-grid">
+        <div>
+          <div class="metric-label">Схожість</div>
+          <div class="metric-value">${result.overallPercent}%</div>
+        </div>
+        ${timeBlock}
+      </div>
+      ${altBlock}
+    `;
+    els.aboutLiveMetrics.classList.remove('hidden');
+  } else {
+    els.aboutLiveMetrics.classList.add('hidden');
+  }
+  els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
+  els.aboutModal.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeAboutModal() {
+  els.aboutModal.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&#39;';
+      default:
+        return ch;
+    }
+  });
+}
+
+/* Wire Events */
+function initEvents() {
+  els.btnClearAll.addEventListener('click', clearAll);
+  els.btnThemeToggle.addEventListener('click', () => {
+    state.themeMode =
+      state.themeMode === 'SYSTEM'
+        ? 'LIGHT'
+        : state.themeMode === 'LIGHT'
+          ? 'DARK'
+          : 'SYSTEM';
+    savePref(STORAGE_KEYS.theme, state.themeMode);
+    applyTheme();
+    const label =
+      state.themeMode === 'SYSTEM'
+        ? 'Системна тема'
+        : state.themeMode === 'LIGHT'
+          ? 'Світла тема'
+          : 'Темна тема';
+    showSnackbar(label);
+  });
+
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (state.themeMode === 'SYSTEM') applyTheme();
+  });
+
+  els.btnInfo.addEventListener('click', openAboutModal);
+  els.aboutCloseBtn.addEventListener('click', closeAboutModal);
+  els.aboutDoneBtn.addEventListener('click', closeAboutModal);
+  els.aboutModal.addEventListener('click', (e) => {
+    if (e.target === els.aboutModal) closeAboutModal();
+  });
+
+  els.btnAddThird.addEventListener('click', openMultiPicker);
+  els.inputMulti.addEventListener('change', () => addFiles(els.inputMulti.files));
+  els.inputReplace.addEventListener('change', () => {
+    const file = els.inputReplace.files?.[0];
+    if (file && state.replaceTargetId) {
+      replacePersonFile(state.replaceTargetId, file);
+    }
+    state.replaceTargetId = null;
+  });
+
+  // Export bar actions
+  els.btnCopyCard.addEventListener('click', async () => {
+    const canvas = await renderCardForExport(false);
+    if (!canvas) return;
+    const ok = await copyCardImageToClipboard(canvas);
+    showSnackbar(
+      ok
+        ? 'Картку порівняння скопійовано в буфер обміну'
+        : 'Браузер не дозволяє копіювати PNG — натисніть «Зберегти»'
+    );
+  });
+  els.btnSaveCard.addEventListener('click', async () => {
+    const canvas = await renderCardForExport(false);
+    if (!canvas) return;
+    const ok = await downloadCardPng(canvas);
+    showSnackbar(ok ? 'Картку збережено у форматі PNG' : 'Не вдалося створити картку порівняння');
+  });
+  els.btnPreviewCard.addEventListener('click', openPreviewModal);
+
+  // Preview modal actions
+  els.previewCloseBtn.addEventListener('click', closePreviewModal);
+  els.previewModal.addEventListener('click', (e) => {
+    if (e.target === els.previewModal) closePreviewModal();
+  });
+  els.chipCardLight.addEventListener('click', () => {
+    state.cardThemeMode = 'LIGHT';
+    savePref(STORAGE_KEYS.cardTheme, 'LIGHT');
+    syncCardThemeChips();
+    refreshPreviewCanvas();
+  });
+  els.chipCardDark.addEventListener('click', () => {
+    state.cardThemeMode = 'DARK';
+    savePref(STORAGE_KEYS.cardTheme, 'DARK');
+    syncCardThemeChips();
+    refreshPreviewCanvas();
+  });
+  els.sheetCopyBtn.addEventListener('click', async () => {
+    const canvas = await renderCardForExport(true);
+    if (!canvas) return;
+    const ok = await copyCardImageToClipboard(canvas);
+    showSnackbar(
+      ok
+        ? 'Картку порівняння скопійовано в буфер обміну'
+        : 'Браузер не дозволяє копіювати PNG — натисніть «Зберегти PNG»'
+    );
+  });
+  els.sheetSaveBtn.addEventListener('click', async () => {
+    const canvas = await renderCardForExport(true);
+    if (!canvas) return;
+    const ok = await downloadCardPng(canvas);
+    showSnackbar(ok ? 'Картку збережено у форматі PNG' : 'Не вдалося створити картку порівняння');
+  });
+  els.sheetShareBtn.addEventListener('click', async () => {
+    const result = getActiveResult();
+    const canvas = await renderCardForExport(true);
+    if (!canvas || !result) return;
+    const shared = await shareCardImage(canvas, result);
+    if (!shared) {
+      await downloadCardPng(canvas);
+      showSnackbar('Картку завантажено — надішліть файл у потрібний месенджер');
+    }
+  });
+
+  // Crop modal events
+  els.cropCloseBtn.addEventListener('click', closeCropModal);
+  els.cropModal.addEventListener('click', (e) => {
+    if (e.target === els.cropModal) closeCropModal();
+  });
+  els.cropAutoBtn.addEventListener('click', () => {
+    cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
+    els.cropZoomSlider.value = '1';
+    els.cropZoomReadout.textContent = '1.0×';
+    els.cropAutoBtn.disabled = true;
+    drawCropPreview();
+  });
+  els.cropZoomSlider.addEventListener('input', () => {
+    const nextScale = clamp(parseFloat(els.cropZoomSlider.value) || 1, 1, 3);
+    const maxOffset = Math.max(0, (nextScale - 1) / (2 * nextScale));
+    cropDraft.scale = nextScale;
+    cropDraft.offsetX = clamp(cropDraft.offsetX, -maxOffset, maxOffset);
+    cropDraft.offsetY = clamp(cropDraft.offsetY, -maxOffset, maxOffset);
+    els.cropZoomReadout.textContent = `${nextScale.toFixed(1)}×`;
+    els.cropAutoBtn.disabled =
+      cropDraft.scale === 1 && cropDraft.offsetX === 0 && cropDraft.offsetY === 0;
+    drawCropPreview();
+  });
+  // Multi-pointer crop gestures: 1-finger/mouse drag + 2-finger pinch-to-zoom & pan
+  const activePointers = new Map();
+  let pinchState = null;
+  let cropRafId = 0;
+
+  resetCropGestures = () => {
+    activePointers.clear();
+    pinchState = null;
+    cropDragging = false;
+    if (cropRafId) {
+      cancelAnimationFrame(cropRafId);
+      cropRafId = 0;
+    }
+  };
+
+  const scheduleCropPreview = () => {
+    if (cropRafId) return;
+    cropRafId = requestAnimationFrame(() => {
+      cropRafId = 0;
+      drawCropPreview();
+    });
+  };
+
+  const syncCropControls = () => {
+    els.cropZoomSlider.value = String(cropDraft.scale);
+    els.cropZoomReadout.textContent = `${cropDraft.scale.toFixed(1)}×`;
+    els.cropAutoBtn.disabled =
+      cropDraft.scale === 1 && cropDraft.offsetX === 0 && cropDraft.offsetY === 0;
+  };
+
+  const captureGestureBaseline = () => {
+    const pts = Array.from(activePointers.values());
+    if (pts.length >= 2) {
+      const [p1, p2] = pts;
+      pinchState = {
+        dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+        midX: (p1.x + p2.x) / 2,
+        midY: (p1.y + p2.y) / 2,
+        scale: cropDraft.scale,
+        offsetX: cropDraft.offsetX,
+        offsetY: cropDraft.offsetY,
+      };
+      cropDragging = false;
+    } else if (pts.length === 1) {
+      pinchState = null;
+      cropDragging = true;
+      cropDragStart = {
+        x: pts[0].x,
+        y: pts[0].y,
+        offsetX: cropDraft.offsetX,
+        offsetY: cropDraft.offsetY,
+      };
+    } else {
+      pinchState = null;
+      cropDragging = false;
+    }
+  };
+
+  els.cropFrame.addEventListener('pointerdown', (e) => {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    els.cropFrame.setPointerCapture(e.pointerId);
+    captureGestureBaseline();
+  });
+
+  els.cropFrame.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const rect = els.cropFrame.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    if (activePointers.size >= 2 && pinchState) {
+      const [p1, p2] = Array.from(activePointers.values());
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const nextScale = clamp(pinchState.scale * (dist / pinchState.dist), 1, 3);
+      const maxOffset = Math.max(0, (nextScale - 1) / (2 * nextScale));
+      const dx = (midX - pinchState.midX) / rect.width / nextScale;
+      const dy = (midY - pinchState.midY) / rect.height / nextScale;
+      cropDraft.scale = nextScale;
+      cropDraft.offsetX = clamp(pinchState.offsetX + dx, -maxOffset, maxOffset);
+      cropDraft.offsetY = clamp(pinchState.offsetY + dy, -maxOffset, maxOffset);
+      syncCropControls();
+      scheduleCropPreview();
+    } else if (cropDragging && activePointers.size === 1) {
+      const maxOffset = Math.max(0, (cropDraft.scale - 1) / (2 * cropDraft.scale));
+      const dx = (e.clientX - cropDragStart.x) / rect.width / cropDraft.scale;
+      const dy = (e.clientY - cropDragStart.y) / rect.height / cropDraft.scale;
+      cropDraft.offsetX = clamp(cropDragStart.offsetX + dx, -maxOffset, maxOffset);
+      cropDraft.offsetY = clamp(cropDragStart.offsetY + dy, -maxOffset, maxOffset);
+      syncCropControls();
+      scheduleCropPreview();
+    }
+  });
+
+  const endPointer = (e) => {
+    activePointers.delete(e.pointerId);
+    captureGestureBaseline();
+  };
+  els.cropFrame.addEventListener('pointerup', endPointer);
+  els.cropFrame.addEventListener('pointercancel', endPointer);
+
+  els.cropFrame.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      const nextScale = clamp(cropDraft.scale + delta, 1, 3);
+      const maxOffset = Math.max(0, (nextScale - 1) / (2 * nextScale));
+      cropDraft.scale = nextScale;
+      cropDraft.offsetX = clamp(cropDraft.offsetX, -maxOffset, maxOffset);
+      cropDraft.offsetY = clamp(cropDraft.offsetY, -maxOffset, maxOffset);
+      syncCropControls();
+      scheduleCropPreview();
+    },
+    { passive: false }
+  );
+
+  els.cropReplaceBtn.addEventListener('click', () => {
+    if (state.editingPersonId) {
+      const targetId = state.editingPersonId;
+      closeCropModal();
+      openReplacePicker(targetId);
+    }
+  });
+  els.cropRemoveBtn.addEventListener('click', () => {
+    if (state.editingPersonId) removePerson(state.editingPersonId);
+  });
+  els.cropSaveBtn.addEventListener('click', saveCropModal);
+
+  // Global drag & drop
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      dragDepth++;
+      els.dropOverlay.classList.remove('hidden');
+    }
+  });
+  window.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) els.dropOverlay.classList.add('hidden');
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    els.dropOverlay.classList.add('hidden');
+    if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+  });
+
+  // Paste image from clipboard (Ctrl+V)
+  window.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files = [];
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) addFiles(files);
+  });
+
+  // Escape closes active modal
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!els.cropModal.classList.contains('hidden')) closeCropModal();
+    else if (!els.previewModal.classList.contains('hidden')) closePreviewModal();
+    else if (!els.aboutModal.classList.contains('hidden')) closeAboutModal();
+  });
+
+  // Mobile swipe-down-to-dismiss on bottom sheet handle & header
+  attachSheetSwipeDismiss(els.cropModal, closeCropModal);
+  attachSheetSwipeDismiss(els.previewModal, closePreviewModal);
+  attachSheetSwipeDismiss(els.aboutModal, closeAboutModal);
+}
+
+function attachSheetSwipeDismiss(backdrop, onClose) {
+  const card = backdrop.querySelector('.modal-card');
+  const handle = backdrop.querySelector('.sheet-handle');
+  const header = backdrop.querySelector('.modal-header');
+  if (!card) return;
+
+  let startY = null;
+  let currentDy = 0;
+  let activePointerId = null;
+
+  const isMobileSheet = () => window.matchMedia('(max-width: 639px)').matches;
+
+  const onDown = (e) => {
+    if (!isMobileSheet()) return;
+    // Don't hijack taps on close buttons inside the header
+    if (e.target.closest('button')) return;
+    startY = e.clientY;
+    currentDy = 0;
+    activePointerId = e.pointerId;
+    card.style.transition = 'none';
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onMove = (e) => {
+    if (startY === null || e.pointerId !== activePointerId) return;
+    const dy = Math.max(0, e.clientY - startY);
+    currentDy = dy;
+    card.style.transform = `translateY(${dy}px)`;
+    const rgb = effectiveDarkTheme() ? '6, 8, 12' : '17, 19, 26';
+    const baseAlpha = effectiveDarkTheme() ? 0.72 : 0.45;
+    backdrop.style.backgroundColor = `rgba(${rgb}, ${Math.max(0.08, baseAlpha - dy / 500)})`;
+  };
+
+  const onUp = (e) => {
+    if (startY === null || e.pointerId !== activePointerId) return;
+    const shouldClose = currentDy > 90;
+    startY = null;
+    activePointerId = null;
+    card.style.transition = 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)';
+    backdrop.style.backgroundColor = '';
+
+    if (shouldClose) {
+      card.style.transform = 'translateY(100%)';
+      setTimeout(() => {
+        onClose();
+        card.style.transition = '';
+        card.style.transform = '';
+      }, 170);
+    } else {
+      card.style.transform = '';
+      setTimeout(() => {
+        card.style.transition = '';
+      }, 210);
+    }
+    currentDy = 0;
+  };
+
+  [handle, header].forEach((zone) => {
+    if (!zone) return;
+    zone.addEventListener('pointerdown', onDown);
+    zone.addEventListener('pointermove', onMove);
+    zone.addEventListener('pointerup', onUp);
+    zone.addEventListener('pointercancel', onUp);
+  });
+}
+
+applyTheme();
+initEvents();
+renderAll();

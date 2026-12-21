@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f8fa" id="meta-theme-color" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Identika" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta
+      name="description"
+      content="Identika — локальне порівняння портретів прямо у браузері. Аналіз рис обличчя через ArcFace та геометрію без завантаження фото на сервер."
+    />
+    <title>Identika — Порівняння портретів</title>
+    <link rel="icon" type="image/jpeg" href="./assets/identika_emblem.jpg" />
+    <link rel="apple-touch-icon" href="./assets/identika_emblem.jpg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="stylesheet" href="./styles.css" />
+    <script>
+      // Prevent flash of wrong theme before module boots
+      (function () {
+        try {
+          var mode = localStorage.getItem('identika.themeMode') || 'SYSTEM';
+          var isDark =
+            mode === 'DARK' ||
+            (mode === 'SYSTEM' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+          var meta = document.getElementById('meta-theme-color');
+          if (meta) meta.setAttribute('content', isDark ? '#0d0f14' : '#f7f8fa');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Top App Bar -->
+      <header class="topbar" role="banner">
+        <div class="topbar-inner">
+          <div class="brand">
+            <img
+              src="./assets/identika_emblem.jpg"
+              alt="Identika"
+              class="brand-emblem"
+              width="32"
+              height="32"
+            />
+            <span class="brand-title">Identika</span>
+          </div>
+          <div class="topbar-actions">
+            <button
+              id="btn-clear-all"
+              class="icon-btn hidden"
+              type="button"
+              aria-label="Очистити все"
+              title="Очистити все"
+              data-testid="clear_all_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM5 10h6v8H5v-8zm5-6H6L5 5H2v2h12V5h-3z"
+                />
+              </svg>
+            </button>
+            <button
+              id="btn-theme-toggle"
+              class="icon-btn"
+              type="button"
+              aria-label="Перемкнути тему оформлення"
+              title="Системна тема"
+              data-testid="theme_toggle_button"
+            >
+              <span id="theme-icon-slot"></span>
+            </button>
+            <button
+              id="btn-info"
+              class="icon-btn help-btn"
+              type="button"
+              aria-label="Про застосунок Identika"
+              title="Про застосунок Identika"
+              data-testid="help_info_button"
+            >
+              <span class="help-btn-circle">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M11.07 12.85c.77-1.39 2.25-2.21 3.11-3.44.91-1.29.4-3.7-2.18-3.7-1.69 0-2.52 1.28-2.87 2.34L6.54 6.96C7.25 4.83 9.18 3 11.99 3c2.35 0 3.96 1.07 4.78 2.41.7 1.15 1.11 3.3.03 4.9-1.2 1.77-2.35 2.31-2.97 3.45-.25.46-.35.76-.35 2.24h-2.89c-.01-.78-.13-2.05.48-3.15zM14 20c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2z"
+                  />
+                </svg>
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Workspace -->
+      <main class="main-content" id="main-content">
+        <div class="workspace-grid">
+          <!-- Left / Primary Column: Portraits & Pair Switcher -->
+          <section class="portraits-column" aria-label="Порівняння портретів">
+            <div class="portrait-pair-wrap" id="portrait-pair-wrap">
+              <div class="portrait-pair-row">
+                <div class="portrait-slot" id="slot-first" data-testid="portrait_slot_first"></div>
+                <div class="portrait-slot" id="slot-second" data-testid="portrait_slot_second"></div>
+              </div>
+              <div
+                id="score-badge"
+                class="score-badge hidden"
+                role="status"
+                aria-live="polite"
+                data-testid="similarity_score_badge"
+              >
+                <svg class="score-ring" viewBox="0 0 92 92" aria-hidden="true">
+                  <circle class="score-ring-track" cx="46" cy="46" r="37" />
+                  <circle
+                    id="score-ring-progress"
+                    class="score-ring-progress"
+                    cx="46"
+                    cy="46"
+                    r="37"
+                  />
+                </svg>
+                <div id="score-badge-spinner" class="spinner spinner-lg hidden"></div>
+                <div id="score-badge-value" class="score-badge-value">
+                  <span id="score-number" class="score-number">0</span>
+                  <span class="score-unit">%</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Mobile placement of engine toggle (shown via CSS on narrow screens) -->
+            <div class="engine-toggle-mount mobile-only" id="engine-toggle-mobile"></div>
+
+            <!-- Pair Switcher Strip (3+ photos) -->
+            <div id="pair-switcher-section" class="pair-switcher hidden">
+              <div class="section-eyebrow">Пари для порівняння</div>
+              <div id="pair-switcher-row" class="pair-switcher-row" role="tablist"></div>
+            </div>
+
+            <!-- Subtle link to add 3rd+ photo when exactly 2 photos exist -->
+            <div id="add-third-wrap" class="add-third-wrap hidden">
+              <button
+                id="btn-add-third"
+                type="button"
+                class="text-btn"
+                data-testid="add_third_photo_button"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+                </svg>
+                <span>Додати ще фото</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Right / Details Column -->
+          <section class="details-column" aria-label="Результати аналізу">
+            <div class="engine-toggle-mount desktop-only" id="engine-toggle-desktop"></div>
+            <div id="details-area" class="details-area"></div>
+          </section>
+        </div>
+      </main>
+
+      <!-- Bottom Export Action Bar -->
+      <footer id="export-bar" class="export-bar hidden" role="region" aria-label="Експорт картки">
+        <div class="export-bar-inner">
+          <button
+            id="btn-copy-card"
+            type="button"
+            class="btn btn-primary export-btn"
+            data-testid="copy_card_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"
+              />
+            </svg>
+            <span>Копіювати</span>
+          </button>
+          <button
+            id="btn-save-card"
+            type="button"
+            class="btn btn-outlined export-btn"
+            data-testid="save_card_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 9h-4V3H9v6H5l7 7 7-7zm-8 2V5h2v6h1.17L12 13.17 9.83 11H11zm-6 7h14v2H5z"
+              />
+            </svg>
+            <span>Зберегти</span>
+          </button>
+          <button
+            id="btn-preview-card"
+            type="button"
+            class="circle-action-btn"
+            aria-label="Картка 16:9"
+            title="Картка 16:9"
+            data-testid="preview_card_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M2 7h4v10H2zm5-2h10v14H7zm2 2v10h6V7zm9 0h4v10h-4z"
+              />
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Global Drag & Drop Overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+      <div class="drop-overlay-card">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M18 20H4V6h9V4H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-9h-2v9zm-7.79-3.17-1.96-2.36L5.5 18h11l-3.54-4.71zM20 4V1h-2v3h-3c.01.01 0 2 0 2h3v2.99c.01.01 2 0 2 0V6h3V4h-3z"
+          />
+        </svg>
+        <div class="drop-overlay-title">Відпустіть фото для порівняння</div>
+        <div class="drop-overlay-sub">Можна додати одне або кілька зображень</div>
+      </div>
+    </div>
+
+    <!-- Hidden File Inputs -->
+    <input
+      id="input-multi-photo"
+      type="file"
+      accept="image/*"
+      multiple
+      class="visually-hidden"
+    />
+    <input
+      id="input-replace-photo"
+      type="file"
+      accept="image/*"
+      class="visually-hidden"
+    />
+
+    <!-- Snackbar / Toast -->
+    <div id="snackbar" class="snackbar" role="status" aria-live="polite"></div>
+
+    <!-- Dialog: Crop Adjust & Portrait Options -->
+    <div
+      id="crop-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="crop-modal-title"
+    >
+      <div class="modal-card modal-narrow">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 id="crop-modal-title" class="modal-title">Налаштування портрета</h2>
+          <button
+            id="crop-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Скасувати"
+            data-testid="crop_dialog_close_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body modal-center">
+          <div id="crop-canvas-frame" class="crop-frame" data-testid="crop_adjust_canvas">
+            <canvas id="crop-preview-canvas" width="720" height="900"></canvas>
+          </div>
+          <p class="crop-hint">
+            Рухайте й масштабуйте фото двома пальцями, мишею або повзунком нижче.
+          </p>
+          <div class="crop-zoom-row">
+            <label for="crop-zoom-slider" class="crop-zoom-label">Масштаб</label>
+            <input
+              id="crop-zoom-slider"
+              type="range"
+              min="1"
+              max="3"
+              step="0.02"
+              value="1"
+              class="zoom-slider"
+            />
+            <span id="crop-zoom-readout" class="crop-zoom-readout">1.0×</span>
+          </div>
+          <button
+            id="crop-auto-btn"
+            type="button"
+            class="text-btn"
+            data-testid="crop_auto_reset_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="m14.17 10.83-1-1 3.5-3.5 1 1-3.5 3.5zM11 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3zm8 5 .63 1.37L21 9l-1.37.63L19 11l-.63-1.37L17 9l1.37-.63L19 7zM4.41 20.59 3 19.17l8.29-8.29 1.42 1.42-8.3 8.29z"
+              />
+            </svg>
+            <span>Автокадр</span>
+          </button>
+
+          <div class="field-group">
+            <label for="crop-label-input" class="field-label">Підпис (необов'язково)</label>
+            <input
+              id="crop-label-input"
+              type="text"
+              maxlength="24"
+              placeholder="Особа 1"
+              class="text-input"
+              data-testid="person_label_input"
+            />
+          </div>
+
+          <hr class="divider" />
+
+          <div class="btn-row">
+            <button
+              id="crop-replace-btn"
+              type="button"
+              class="btn btn-outlined"
+              data-testid="replace_photo_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"
+                />
+              </svg>
+              <span>Замінити фото</span>
+            </button>
+            <button
+              id="crop-remove-btn"
+              type="button"
+              class="btn btn-outlined btn-danger"
+              data-testid="remove_photo_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5-1-1h-5l-1 1H5v2h14V4h-3.5z"
+                />
+              </svg>
+              <span>Видалити</span>
+            </button>
+          </div>
+
+          <button
+            id="crop-save-btn"
+            type="button"
+            class="btn btn-primary btn-block"
+            data-testid="crop_save_button"
+          >
+            Готово
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal / Sheet: 16:9 Horizontal Card Preview -->
+    <div
+      id="preview-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="preview-modal-title"
+      data-testid="card_preview_sheet"
+    >
+      <div class="modal-card modal-wide">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 id="preview-modal-title" class="modal-title">Горизонтальна картка 16:9</h2>
+          <button
+            id="preview-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Закрити"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="chip-row">
+            <button
+              id="chip-card-light"
+              type="button"
+              class="filter-chip active"
+              data-testid="card_theme_light_chip"
+            >
+              Світла картка
+            </button>
+            <button
+              id="chip-card-dark"
+              type="button"
+              class="filter-chip"
+              data-testid="card_theme_dark_chip"
+            >
+              Темна картка
+            </button>
+          </div>
+          <div class="card-preview-box">
+            <canvas id="card-preview-canvas" width="1600" height="900"></canvas>
+          </div>
+          <div class="btn-row">
+            <button
+              id="sheet-copy-btn"
+              type="button"
+              class="btn btn-primary"
+              data-testid="sheet_copy_card_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"
+                />
+              </svg>
+              <span>Копіювати</span>
+            </button>
+            <button
+              id="sheet-save-btn"
+              type="button"
+              class="btn btn-outlined"
+              data-testid="sheet_save_card_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M19 9h-4V3H9v6H5l7 7 7-7zm-8 2V5h2v6h1.17L12 13.17 9.83 11H11zm-6 7h14v2H5z"
+                />
+              </svg>
+              <span>Зберегти PNG</span>
+            </button>
+          </div>
+          <button
+            id="sheet-share-btn"
+            type="button"
+            class="btn btn-outlined btn-block"
+            data-testid="sheet_share_card_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"
+              />
+            </svg>
+            <span>Поділитися</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: About & Technical Info -->
+    <div
+      id="about-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="about-modal-title"
+      data-testid="about_info_dialog"
+    >
+      <div class="modal-card modal-narrow">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header about-header">
+          <div class="about-brand">
+            <img
+              src="./assets/identika_emblem.jpg"
+              alt="Identika"
+              class="about-emblem"
+              width="48"
+              height="48"
+            />
+            <div>
+              <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
+              <span class="version-pill">Версія 1.0.0</span>
+            </div>
+          </div>
+          <button
+            id="about-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Закрити"
+            data-testid="about_dialog_close_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body about-sections">
+          <div id="about-live-metrics" class="about-metrics hidden"></div>
+
+          <div class="info-section">
+            <div class="info-section-head">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="m19 9 1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"
+                />
+              </svg>
+              <span>Як це працює</span>
+            </div>
+            <p>
+              Identika знаходить обличчя на фото, вирівнює портрети та перетворює основні риси
+              (очі, брови, ніс, губи й овал) у цифровий «відбиток». Чим ближчі ці відбитки, тим
+              вищий відсоток схожості.
+            </p>
+          </div>
+
+          <div class="info-section">
+            <div class="info-section-head">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M17 16l-4-4V8.82C14.16 8.4 15 7.3 15 6c0-1.66-1.34-3-3-3S9 4.34 9 6c0 1.3.84 2.4 2 2.82V12l-4 4H3v5h5v-3.05l4-4.2 4 4.2V21h5v-5h-4z"
+                />
+              </svg>
+              <span>Два способи порівняння</span>
+            </div>
+            <p>
+              • <strong>ArcFace</strong> — нейромережа MobileNetV2 (512-d, LiteRT Web), яка найкраще
+              впізнає людей навіть за різного світла чи легкого повороту голови.<br />
+              • <strong>За рисами</strong> — геометричний алгоритм за 478 точками MediaPipe та
+              128-d дескриптором градієнтів (HOG), що працює миттєво й без нейромережі.
+            </p>
+          </div>
+
+          <div class="info-section">
+            <div class="info-section-head">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z" />
+              </svg>
+              <span>Як читати відсотки</span>
+            </div>
+            <p>
+              Відсоток показує схожість самих людей (будову та риси обличчя), а не однаковість
+              знімків, світла чи фону.<br /><br />
+              • 85–99% — дуже висока схожість: майже напевно одна й та сама людина.<br />
+              • 58–84% — помітна або висока схожість: одна людина (у різному віці чи ракурсі) або
+              близькі родичі.<br />
+              • 35–57% — помірна схожість: спільні окремі риси або близький типаж.<br />
+              • до 34% — невисока схожість: найімовірніше, це різні люди.
+            </p>
+          </div>
+
+          <div class="info-section">
+            <div class="info-section-head">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6zm9 14H6V10h12v10zm-6-3c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z"
+                />
+              </svg>
+              <span>Приватність</span>
+            </div>
+            <p>
+              Усі фото обробляються виключно у вашому браузері на вашому пристрої. Зображення нікуди
+              не завантажуються і не покидають пам'ять сторінки.
+            </p>
+          </div>
+
+          <div class="disclaimer-box">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
+              />
+            </svg>
+            <span>
+              Identika створена для ознайомлення та порівняння портретів, а не для офіційної
+              ідентифікації особи.
+            </span>
+          </div>
+
+          <div id="engine-status-box" class="engine-status-box"></div>
+
+          <button
+            id="about-done-btn"
+            type="button"
+            class="btn btn-primary btn-block"
+            data-testid="about_dialog_done_button"
+          >
+            Закрити
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

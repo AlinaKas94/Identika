@@ -1,0 +1,41 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Light Theme — Swiss Digital Minimalism with Cool Indigo Accent
+val LightBackground = Color(0xFFF7F8FA)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFF0F2F7)
+val LightBorder = Color(0xFFE4E7EE)
+val LightBorderStrong = Color(0xFFD0D5E2)
+val LightTextPrimary = Color(0xFF11131A)
+val LightTextSecondary = Color(0xFF5E6578)
+val LightTextTertiary = Color(0xFF8A92A6)
+val LightIndigo = Color(0xFF4658D8)
+val LightIndigoSoft = Color(0xFFEBEEFC)
+val LightOnIndigo = Color(0xFFFFFFFF)
+val LightWarningBg = Color(0xFFFFF6E8)
+val LightWarningText = Color(0xFF8A5A12)
+val LightError = Color(0xFFC43D4B)
+val LightErrorSoft = Color(0xFFFDECEF)
+val LightTrack = Color(0xFFE7EAF2)
+val LightSuccess = Color(0xFF287D58)
+
+// Dark Theme — Deep Graphite Neutral with Luminous Cool Indigo
+val DarkBackground = Color(0xFF0D0F14)
+val DarkSurface = Color(0xFF161A23)
+val DarkSurfaceVariant = Color(0xFF1D2230)
+val DarkBorder = Color(0xFF252B39)
+val DarkBorderStrong = Color(0xFF343C50)
+val DarkTextPrimary = Color(0xFFF1F3F9)
+val DarkTextSecondary = Color(0xFF98A0B3)
+val DarkTextTertiary = Color(0xFF697287)
+val DarkIndigo = Color(0xFF7B8CFF)
+val DarkIndigoSoft = Color(0xFF1F2544)
+val DarkOnIndigo = Color(0xFF0D1126)
+val DarkWarningBg = Color(0xFF2B2316)
+val DarkWarningText = Color(0xFFF0BF72)
+val DarkError = Color(0xFFFF7B89)
+val DarkErrorSoft = Color(0xFF331C21)
+val DarkTrack = Color(0xFF262D3D)
+val DarkSuccess = Color(0xFF58C796)

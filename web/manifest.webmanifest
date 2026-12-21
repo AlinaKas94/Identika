@@ -1,0 +1,16 @@
+{
+  "name": "Identika — Порівняння портретів",
+  "short_name": "Identika",
+  "description": "Локальне порівняння портретів прямо у браузері без завантаження фото на сервер.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f7f8fa",
+  "theme_color": "#4658d8",
+  "icons": [
+    {
+      "src": "./assets/identika_emblem.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}
