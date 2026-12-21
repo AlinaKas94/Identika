@@ -269,6 +269,20 @@
           </button>
         </div>
         <div class="modal-body modal-center">
+          <div id="crop-faces-section" class="crop-faces-section hidden">
+            <div class="crop-faces-head">
+              <span id="crop-faces-label" class="field-label">Обличчя на фото</span>
+              <button
+                id="crop-open-picker-btn"
+                type="button"
+                class="text-btn-sm"
+                data-testid="crop_open_face_picker_button"
+              >
+                Показати всі
+              </button>
+            </div>
+            <div id="crop-faces-strip" class="face-strip" role="listbox" aria-label="Виявлені обличчя"></div>
+          </div>
           <div id="crop-canvas-frame" class="crop-frame" data-testid="crop_adjust_canvas">
             <canvas id="crop-preview-canvas" width="720" height="900"></canvas>
           </div>
@@ -352,6 +366,61 @@
             data-testid="crop_save_button"
           >
             Готово
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal / Sheet: Multi-Face Picker -->
+    <div
+      id="face-picker-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="face-picker-title"
+      data-testid="face_picker_modal"
+    >
+      <div class="modal-card modal-wide">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 id="face-picker-title" class="modal-title">Оберіть обличчя на фото</h2>
+          <button
+            id="face-picker-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Закрити"
+            data-testid="face_picker_close_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="face-picker-stage" id="face-picker-stage">
+            <canvas id="face-picker-canvas" data-testid="face_picker_canvas"></canvas>
+          </div>
+          <p class="crop-hint">
+            Натисніть на потрібне обличчя прямо на фото або оберіть мініатюру нижче.
+          </p>
+          <div id="face-picker-strip" class="face-strip" role="listbox" aria-label="Список виявлених облич"></div>
+          <button
+            id="face-picker-confirm-btn"
+            type="button"
+            class="btn btn-primary btn-block"
+            data-testid="face_picker_confirm_button"
+          >
+            Обрати це обличчя
+          </button>
+          <button
+            id="face-picker-add-btn"
+            type="button"
+            class="btn btn-outlined btn-block hidden"
+            data-testid="face_picker_add_person_button"
+          >
+            Додати як окрему особу
           </button>
         </div>
       </div>
@@ -571,6 +640,14 @@
           </div>
 
           <div id="engine-status-box" class="engine-status-box"></div>
+          <button
+            id="engine-retry-btn"
+            type="button"
+            class="btn btn-outlined btn-block hidden"
+            data-testid="arcface_retry_button"
+          >
+            Спробувати завантажити ArcFace ще раз
+          </button>
 
           <button
             id="about-done-btn"

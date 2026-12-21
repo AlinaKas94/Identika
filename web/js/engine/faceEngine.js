@@ -7,7 +7,12 @@
  */
 
 import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js';
-import { clamp, computeHeadAndShouldersCropNorm } from './imageUtil.js';
+import {
+  clamp,
+  computeHeadAndShouldersCropNorm,
+  createThumbnailDataUrl,
+  renderCroppedPortrait,
+} from './imageUtil.js';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -94,7 +99,7 @@ export class WebFaceEngine {
             delegate: 'GPU',
           },
           runningMode: 'IMAGE',
-          numFaces: 4,
+          numFaces: 6,
           minFaceDetectionConfidence: 0.45,
           minFacePresenceConfidence: 0.45,
           outputFacialTransformationMatrixes: true,
@@ -106,7 +111,7 @@ export class WebFaceEngine {
             delegate: 'CPU',
           },
           runningMode: 'IMAGE',
-          numFaces: 4,
+          numFaces: 6,
           minFaceDetectionConfidence: 0.45,
           minFacePresenceConfidence: 0.45,
           outputFacialTransformationMatrixes: true,
@@ -124,6 +129,33 @@ export class WebFaceEngine {
     }
   }
 
+  resetArcFaceForRetry() {
+    this.arcFace.resetForRetry();
+  }
+
+  async extractFaceFeatures(canvas, face, onStatus) {
+    if (face.features && (face.arcFaceAvailable || this.arcFace.initFailed)) {
+      return {
+        features: face.features,
+        arcFaceAvailable: Boolean(face.arcFaceAvailable),
+      };
+    }
+
+    const arcOutput = await this.arcFace.computeEmbedding(
+      canvas,
+      face.box,
+      face.fiveLandmarks,
+      onStatus
+    );
+    const features = extractFeatures(canvas, face.box, face.pts, face.pose, arcOutput);
+    face.features = features;
+    face.arcFaceAvailable = Boolean(arcOutput?.embedding);
+    return {
+      features,
+      arcFaceAvailable: face.arcFaceAvailable,
+    };
+  }
+
   async analyzeCanvas(canvas, onStatus) {
     const landmarker = await this.ensureDetector(onStatus);
     onStatus?.('Знаходимо обличчя на фото…');
@@ -134,38 +166,53 @@ export class WebFaceEngine {
     const w = canvas.width;
     const h = canvas.height;
 
-    // Pick largest detected face by bounding box area
-    let primaryIdx = 0;
-    let bestArea = -1;
-    let primaryBox = null;
-    for (let i = 0; i < faces.length; i++) {
-      const box = computeBoundingBox(faces[i], w, h);
-      const area = box.width * box.height;
-      if (area > bestArea) {
-        bestArea = area;
-        primaryIdx = i;
-        primaryBox = box;
-      }
-    }
+    // Build all detected face candidates sorted largest-first
+    const candidates = faces
+      .map((lm, i) => {
+        const box = computeBoundingBox(lm, w, h);
+        const pts = lm.map((p) => ({ x: p.x * w, y: p.y * h }));
+        const autoCropRectNorm = computeHeadAndShouldersCropNorm(box, w, h);
+        const pose = extractHeadPose(res?.facialTransformationMatrixes?.[i]);
+        const fiveLandmarks = extractFiveArcFaceLandmarks(pts);
+        const thumbCanvas = renderCroppedPortrait(canvas, faceThumbCropNorm(box, w, h), {
+          scale: 1,
+          offsetX: 0,
+          offsetY: 0,
+        });
+        return {
+          area: box.width * box.height,
+          box,
+          boxNorm: {
+            left: box.left / w,
+            top: box.top / h,
+            right: (box.left + box.width) / w,
+            bottom: (box.top + box.height) / h,
+          },
+          pts,
+          pose,
+          fiveLandmarks,
+          autoCropRectNorm,
+          thumbUrl: createThumbnailDataUrl(thumbCanvas),
+          features: null,
+          arcFaceAvailable: null,
+        };
+      })
+      .sort((a, b) => b.area - a.area)
+      .map(({ area, ...rest }, idx) => ({ index: idx, ...rest }));
 
-    const lm = faces[primaryIdx];
-    const pts = lm.map((p) => ({ x: p.x * w, y: p.y * h }));
-    const autoCropRectNorm = computeHeadAndShouldersCropNorm(primaryBox, w, h);
-    const pose = extractHeadPose(res?.facialTransformationMatrixes?.[primaryIdx]);
-
-    const fiveLandmarks = extractFiveArcFaceLandmarks(pts);
-    const arcOutput = await this.arcFace.computeEmbedding(
+    const primary = candidates[0];
+    const { features, arcFaceAvailable } = await this.extractFaceFeatures(
       canvas,
-      primaryBox,
-      fiveLandmarks,
+      primary,
       onStatus
     );
-    const features = extractFeatures(canvas, primaryBox, pts, pose, arcOutput);
 
     return {
-      autoCropRectNorm,
+      selectedFaceIndex: 0,
+      detectedFaces: candidates,
+      autoCropRectNorm: primary.autoCropRectNorm,
       features,
-      arcFaceAvailable: Boolean(arcOutput?.embedding),
+      arcFaceAvailable,
     };
   }
 
@@ -339,6 +386,31 @@ function computeBoundingBox(landmarks, w, h) {
   const right = clamp(maxX, left + 1, w);
   const bottom = clamp(maxY, top + 1, h);
   return { left, top, width: right - left, height: bottom - top };
+}
+
+function faceThumbCropNorm(faceBox, imgWidth, imgHeight) {
+  const fw = Math.max(1, faceBox.width);
+  const fh = Math.max(1, faceBox.height);
+  const fcx = faceBox.left + fw / 2;
+  const fcy = faceBox.top + fh / 2;
+  let cropH = fh * 1.65;
+  let cropW = cropH * 0.8;
+  if (cropW > imgWidth) {
+    cropW = imgWidth;
+    cropH = cropW / 0.8;
+  }
+  if (cropH > imgHeight) {
+    cropH = imgHeight;
+    cropW = cropH * 0.8;
+  }
+  const left = clamp(fcx - cropW / 2, 0, Math.max(0, imgWidth - cropW));
+  const top = clamp(fcy - cropH / 2, 0, Math.max(0, imgHeight - cropH));
+  return {
+    left: left / imgWidth,
+    top: top / imgHeight,
+    right: Math.min(1, (left + cropW) / imgWidth),
+    bottom: Math.min(1, (top + cropH) / imgHeight),
+  };
 }
 
 function extractHeadPose(matrixObj) {

@@ -1631,3 +1631,183 @@ svg {
   cursor: pointer;
 }
 
+/* Multi-Face Selection UI */
+.slot-media-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+}
+
+.slot-media-wrap .slot-filled-btn {
+  height: 100%;
+}
+
+.slot-faces-chip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(4px);
+  z-index: 2;
+  transition: transform 0.12s ease, background-color 0.15s ease;
+}
+
+/* Expand touch target invisibly to ~44px for mobile ergonomics */
+.slot-faces-chip::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.slot-faces-chip:hover {
+  background: var(--primary-soft);
+}
+
+.slot-faces-chip:active {
+  transform: scale(0.96);
+}
+
+.slot-faces-chip svg {
+  width: 14px;
+  height: 14px;
+}
+
+.crop-faces-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.crop-faces-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.text-btn-sm {
+  min-height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.text-btn-sm:hover {
+  background: var(--primary-soft);
+}
+
+.face-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.face-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.face-thumb-btn {
+  flex-shrink: 0;
+  min-width: 62px;
+  padding: 4px;
+  border-radius: 14px;
+  border: 2px solid var(--border);
+  background: var(--surface-variant);
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.face-thumb-btn:active {
+  transform: scale(0.96);
+}
+
+.face-thumb-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.face-thumb-btn img {
+  width: 50px;
+  height: 62px;
+  border-radius: 9px;
+  object-fit: cover;
+  display: block;
+}
+
+.face-thumb-label {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+  padding-bottom: 1px;
+}
+
+.face-picker-stage {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 18px;
+  background: var(--surface-variant);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  padding: 8px;
+}
+
+.face-picker-stage canvas {
+  max-width: 100%;
+  max-height: min(52dvh, 420px);
+  width: auto;
+  height: auto;
+  display: block;
+  border-radius: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+@media (max-width: 420px) {
+  .slot-faces-chip {
+    top: 6px;
+    left: 6px;
+    padding: 3px 8px;
+    font-size: 10.5px;
+    gap: 3px;
+    min-height: 26px;
+  }
+
+  .slot-crop-chip {
+    top: 6px;
+    right: 6px;
+    width: 26px;
+    height: 26px;
+  }
+}

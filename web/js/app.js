@@ -56,6 +56,8 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>',
   person:
     '<svg class="slot-placeholder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.9c1.16 0 2.1.94 2.1 2.1s-.94 2.1-2.1 2.1S9.9 9.16 9.9 8s.94-2.1 2.1-2.1m0 9c2.97 0 6.1 1.46 6.1 2.1v1.1H5.9V17c0-.64 3.13-2.1 6.1-2.1M12 4C9.79 4 8 5.79 8 8s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm0 9c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4z"/></svg>',
+  group:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>',
 };
 
 const faceEngine = new WebFaceEngine();
@@ -70,6 +72,8 @@ const state = {
   cardThemeMode: loadPref(STORAGE_KEYS.cardTheme, 'LIGHT'),
   editingPersonId: null,
   replaceTargetId: null,
+  facePickerPersonId: null,
+  facePickerDraftIndex: 0,
   nextPersonNumber: 1,
   processingQueue: Promise.resolve(),
   copiedTraitsRecently: false,
@@ -79,6 +83,7 @@ const state = {
 
 // Crop editor scratch state
 let cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
+let cropDraftFaceIndex = 0;
 let cropDragging = false;
 let cropDragStart = { x: 0, y: 0, offsetX: 0, offsetY: 0 };
 let resetCropGestures = () => {};
@@ -114,6 +119,10 @@ const els = {
   inputReplace: document.getElementById('input-replace-photo'),
   snackbar: document.getElementById('snackbar'),
   cropModal: document.getElementById('crop-modal'),
+  cropFacesSection: document.getElementById('crop-faces-section'),
+  cropFacesLabel: document.getElementById('crop-faces-label'),
+  cropOpenPickerBtn: document.getElementById('crop-open-picker-btn'),
+  cropFacesStrip: document.getElementById('crop-faces-strip'),
   cropFrame: document.getElementById('crop-canvas-frame'),
   cropCanvas: document.getElementById('crop-preview-canvas'),
   cropZoomSlider: document.getElementById('crop-zoom-slider'),
@@ -124,6 +133,12 @@ const els = {
   cropRemoveBtn: document.getElementById('crop-remove-btn'),
   cropSaveBtn: document.getElementById('crop-save-btn'),
   cropCloseBtn: document.getElementById('crop-close-btn'),
+  facePickerModal: document.getElementById('face-picker-modal'),
+  facePickerCanvas: document.getElementById('face-picker-canvas'),
+  facePickerCloseBtn: document.getElementById('face-picker-close-btn'),
+  facePickerStrip: document.getElementById('face-picker-strip'),
+  facePickerConfirmBtn: document.getElementById('face-picker-confirm-btn'),
+  facePickerAddBtn: document.getElementById('face-picker-add-btn'),
   previewModal: document.getElementById('preview-modal'),
   previewCanvas: document.getElementById('card-preview-canvas'),
   previewCloseBtn: document.getElementById('preview-close-btn'),
@@ -137,6 +152,7 @@ const els = {
   aboutDoneBtn: document.getElementById('about-done-btn'),
   aboutLiveMetrics: document.getElementById('about-live-metrics'),
   engineStatusBox: document.getElementById('engine-status-box'),
+  engineRetryBtn: document.getElementById('engine-retry-btn'),
 };
 
 function loadPref(key, fallback) {
@@ -214,9 +230,18 @@ function applyTheme() {
 function syncBodyScrollLock() {
   const anyOpen =
     !els.cropModal.classList.contains('hidden') ||
+    !els.facePickerModal.classList.contains('hidden') ||
     !els.previewModal.classList.contains('hidden') ||
     !els.aboutModal.classList.contains('hidden');
   document.body.classList.toggle('modal-open', anyOpen);
+}
+
+function formatFacesCount(count) {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} особа`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} особи`;
+  return `${count} осіб`;
 }
 
 function showSnackbar(message) {
@@ -262,6 +287,8 @@ function addFiles(fileList) {
     thumbUrl: null,
     autoCropRectNorm: null,
     adjustment: { scale: 1, offsetX: 0, offsetY: 0 },
+    detectedFaces: [],
+    selectedFaceIndex: 0,
     features: null,
     status: 'ANALYZING',
   }));
@@ -289,6 +316,8 @@ function replacePersonFile(personId, file) {
   person.thumbUrl = null;
   person.autoCropRectNorm = null;
   person.adjustment = { scale: 1, offsetX: 0, offsetY: 0 };
+  person.detectedFaces = [];
+  person.selectedFaceIndex = 0;
   person.features = null;
   person.status = 'ANALYZING';
 
@@ -338,6 +367,7 @@ function clearAll() {
   state.activePair = null;
   state.nextPersonNumber = 1;
   closeCropModal();
+  closeFacePickerModal();
   closePreviewModal();
   renderAll();
 }
@@ -396,6 +426,8 @@ async function analyzePerson(person) {
     return;
   }
 
+  person.detectedFaces = analysis.detectedFaces || [];
+  person.selectedFaceIndex = analysis.selectedFaceIndex || 0;
   await applyCroppedCanvas(person, sourceCanvas, analysis.autoCropRectNorm, {
     scale: 1,
     offsetX: 0,
@@ -407,7 +439,11 @@ async function analyzePerson(person) {
   if (!analysis.arcFaceAvailable && state.arcFaceAvailable) {
     state.arcFaceAvailable = false;
     state.engineMode = 'GEOMETRY_HOG';
-    showSnackbar('Модель ArcFace недоступна у цьому браузері — використовується порівняння за рисами.');
+    showSnackbar('ArcFace не вдалося завантажити — тимчасово використовується режим «За рисами». Деталі у «?»');
+  } else if (person.detectedFaces.length >= 2) {
+    showSnackbar(
+      `Знайдено ${formatFacesCount(person.detectedFaces.length)} — натисніть бейдж на фото, щоб обрати потрібну.`
+    );
   }
 
   recomputeAllPairs(false);
@@ -503,18 +539,31 @@ function renderSlot(container, person, placeholderLabel) {
     overlay = `<span class="slot-crop-chip" title="Підправити кадр">${ICONS.tune}</span>`;
   }
 
+  const multiFaceCount = person.status === 'READY' ? (person.detectedFaces?.length || 0) : 0;
+  const facesChip =
+    multiFaceCount >= 2
+      ? `<button type="button" class="slot-faces-chip" data-action="pick-face" aria-label="Вибрати обличчя: знайдено ${formatFacesCount(multiFaceCount)}" data-testid="slot_faces_chip">${ICONS.group}<span>${formatFacesCount(multiFaceCount)}</span></button>`
+      : '';
+
   const media = person.croppedUrl
     ? `<img src="${person.croppedUrl}" alt="Портрет: ${escapeHtml(person.label)}" />`
     : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">${ICONS.person}</div>`;
 
   container.innerHTML = `
-    <button type="button" class="slot-filled-btn" aria-label="Налаштувати портрет: ${escapeHtml(person.label)}">
-      ${media}
-      ${overlay}
-    </button>
+    <div class="slot-media-wrap">
+      <button type="button" class="slot-filled-btn" aria-label="Налаштувати портрет: ${escapeHtml(person.label)}">
+        ${media}
+        ${overlay}
+      </button>
+      ${facesChip}
+    </div>
     <div class="slot-label">${escapeHtml(person.label)}</div>
   `;
-  container.querySelector('button').addEventListener('click', () => openCropModal(person.id));
+  container.querySelector('.slot-filled-btn').addEventListener('click', () => openCropModal(person.id));
+  container.querySelector('[data-action="pick-face"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openFacePickerModal(person.id);
+  });
 }
 
 function renderScoreBadge(first, second, result) {
@@ -758,19 +807,59 @@ function renderDetailsArea(first, second, result) {
 }
 
 /* Crop Adjust Modal */
+function renderFaceStrip(stripEl, faces, activeIndex, onSelect) {
+  stripEl.innerHTML = faces
+    .map(
+      (face, idx) => `
+      <button type="button" class="face-thumb-btn ${idx === activeIndex ? 'active' : ''}" data-face-idx="${idx}" role="option" aria-selected="${idx === activeIndex}">
+        <img src="${face.thumbUrl}" alt="Обличчя ${idx + 1}" />
+        <span class="face-thumb-label">Обличчя ${idx + 1}</span>
+      </button>`
+    )
+    .join('');
+  stripEl.querySelectorAll('[data-face-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => onSelect(Number(btn.dataset.faceIdx)));
+  });
+}
+
 function openCropModal(personId) {
   const person = state.persons.find((p) => p.id === personId);
   if (!person) return;
   state.editingPersonId = personId;
   cropDraft = { ...person.adjustment };
+  cropDraftFaceIndex = person.selectedFaceIndex || 0;
   els.cropLabelInput.value = person.label;
   els.cropZoomSlider.value = String(cropDraft.scale);
   els.cropZoomReadout.textContent = `${cropDraft.scale.toFixed(1)}×`;
   els.cropAutoBtn.disabled =
     cropDraft.scale === 1 && cropDraft.offsetX === 0 && cropDraft.offsetY === 0;
+
+  const faces = person.detectedFaces || [];
+  const hasMulti = faces.length >= 2;
+  els.cropFacesSection.classList.toggle('hidden', !hasMulti);
+  if (hasMulti) {
+    els.cropFacesLabel.textContent = `Обличчя на фото (${faces.length})`;
+    refreshCropFaceStrip(person);
+  }
+
   drawCropPreview();
   els.cropModal.classList.remove('hidden');
   syncBodyScrollLock();
+}
+
+function refreshCropFaceStrip(person) {
+  const faces = person.detectedFaces || [];
+  if (faces.length < 2) return;
+  renderFaceStrip(els.cropFacesStrip, faces, cropDraftFaceIndex, (idx) => {
+    if (idx === cropDraftFaceIndex) return;
+    cropDraftFaceIndex = idx;
+    cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
+    els.cropZoomSlider.value = '1';
+    els.cropZoomReadout.textContent = '1.0×';
+    els.cropAutoBtn.disabled = true;
+    refreshCropFaceStrip(person);
+    drawCropPreview();
+  });
 }
 
 function closeCropModal() {
@@ -787,15 +876,55 @@ function drawCropPreview() {
   const ctx = els.cropCanvas.getContext('2d');
   ctx.clearRect(0, 0, els.cropCanvas.width, els.cropCanvas.height);
 
-  if (person.sourceCanvas && person.autoCropRectNorm) {
-    const rendered = renderCroppedPortrait(
-      person.sourceCanvas,
-      person.autoCropRectNorm,
-      cropDraft
-    );
+  const selectedFace = person.detectedFaces?.[cropDraftFaceIndex];
+  const baseRect = selectedFace?.autoCropRectNorm || person.autoCropRectNorm;
+
+  if (person.sourceCanvas && baseRect) {
+    const rendered = renderCroppedPortrait(person.sourceCanvas, baseRect, cropDraft);
     ctx.drawImage(rendered, 0, 0);
   } else if (person.croppedCanvas) {
     ctx.drawImage(person.croppedCanvas, 0, 0);
+  }
+}
+
+async function applyFaceSelectionToPerson(person, faceIndex, customAdjustment) {
+  const face = person.detectedFaces?.[faceIndex];
+  if (!face || !person.sourceCanvas) return;
+
+  person.selectedFaceIndex = faceIndex;
+  const adj = customAdjustment || { scale: 1, offsetX: 0, offsetY: 0 };
+  person.adjustment = { ...adj };
+
+  for (const key of Array.from(state.results.keys())) {
+    if (key.includes(person.id)) state.results.delete(key);
+  }
+
+  await applyCroppedCanvas(person, person.sourceCanvas, face.autoCropRectNorm, adj);
+
+  if (face.features && (face.arcFaceAvailable || !state.arcFaceAvailable)) {
+    person.features = face.features;
+    person.status = 'READY';
+  } else {
+    person.status = 'ANALYZING';
+    renderAll();
+    try {
+      const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face, (msg) => {
+        state.analyzingStatusText = msg;
+        const statusEl = document.getElementById('analyzing-status-text');
+        if (statusEl) statusEl.textContent = msg;
+      });
+      person.features = extracted.features;
+      person.status = 'READY';
+    } catch (err) {
+      console.warn('Face switch extraction failed:', err);
+      person.status = 'READY';
+    }
+  }
+
+  recomputeAllPairs(false);
+  renderAll();
+  if (!els.previewModal.classList.contains('hidden')) {
+    refreshPreviewCanvas();
   }
 }
 
@@ -804,6 +933,16 @@ async function saveCropModal() {
   if (!person) return;
   const cleanLabel = els.cropLabelInput.value.trim().slice(0, 24) || person.label;
   person.label = cleanLabel;
+
+  const faceChanged =
+    (person.detectedFaces?.length || 0) >= 2 && cropDraftFaceIndex !== person.selectedFaceIndex;
+
+  if (faceChanged) {
+    closeCropModal();
+    await applyFaceSelectionToPerson(person, cropDraftFaceIndex, cropDraft);
+    showSnackbar(`Обрано обличчя ${cropDraftFaceIndex + 1}`);
+    return;
+  }
 
   const changed =
     cropDraft.scale !== person.adjustment.scale ||
@@ -820,6 +959,160 @@ async function saveCropModal() {
   if (!els.previewModal.classList.contains('hidden')) {
     refreshPreviewCanvas();
   }
+}
+
+/* Multi-Face Picker Modal */
+function openFacePickerModal(personId) {
+  const person = state.persons.find((p) => p.id === personId);
+  if (!person || !person.sourceCanvas || (person.detectedFaces?.length || 0) < 2) return;
+  state.facePickerPersonId = personId;
+  state.facePickerDraftIndex = person.selectedFaceIndex || 0;
+  renderFacePickerModal();
+  els.facePickerModal.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeFacePickerModal() {
+  state.facePickerPersonId = null;
+  els.facePickerModal.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function renderFacePickerModal() {
+  const person = state.persons.find((p) => p.id === state.facePickerPersonId);
+  if (!person || !person.sourceCanvas) return;
+  const faces = person.detectedFaces || [];
+  const draftIdx = clamp(state.facePickerDraftIndex, 0, Math.max(0, faces.length - 1));
+  state.facePickerDraftIndex = draftIdx;
+
+  // Draw source image + interactive numbered face boxes
+  const src = person.sourceCanvas;
+  const maxDim = 960;
+  const scale = Math.min(1, maxDim / Math.max(src.width, src.height));
+  const cw = Math.max(1, Math.round(src.width * scale));
+  const ch = Math.max(1, Math.round(src.height * scale));
+  const canvas = els.facePickerCanvas;
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(src, 0, 0, cw, ch);
+
+  const primaryColor = effectiveDarkTheme() ? '#7b8cff' : '#4658d8';
+  const strokeW = Math.max(3, Math.round(Math.min(cw, ch) * 0.0065));
+
+  // Draw unselected boxes first, selected on top
+  const order = faces.map((_, i) => i).sort((a, b) => (a === draftIdx ? 1 : b === draftIdx ? -1 : 0));
+  for (const idx of order) {
+    const f = faces[idx];
+    const x = f.boxNorm.left * cw;
+    const y = f.boxNorm.top * ch;
+    const bw = (f.boxNorm.right - f.boxNorm.left) * cw;
+    const bh = (f.boxNorm.bottom - f.boxNorm.top) * ch;
+    const isSel = idx === draftIdx;
+    const radius = Math.max(8, Math.min(bw, bh) * 0.14);
+
+    if (isSel) {
+      ctx.fillStyle = effectiveDarkTheme() ? 'rgba(123, 140, 255, 0.16)' : 'rgba(70, 88, 216, 0.14)';
+      drawRoundedRectPath(ctx, x, y, bw, bh, radius);
+      ctx.fill();
+    }
+
+    ctx.lineWidth = isSel ? strokeW * 1.45 : strokeW;
+    ctx.strokeStyle = isSel ? primaryColor : 'rgba(255, 255, 255, 0.88)';
+    drawRoundedRectPath(ctx, x, y, bw, bh, radius);
+    ctx.stroke();
+
+    if (!isSel) {
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(17, 19, 26, 0.45)';
+      drawRoundedRectPath(ctx, x, y, bw, bh, radius);
+      ctx.stroke();
+    }
+
+    // Numbered pill badge above (or inside top-left if near edge)
+    const pillSize = Math.max(24, Math.round(Math.min(cw, ch) * 0.055));
+    const px = clamp(x, 4, cw - pillSize - 4);
+    const py = y >= pillSize + 8 ? y - pillSize - 6 : y + 6;
+    ctx.fillStyle = isSel ? primaryColor : 'rgba(17, 19, 26, 0.78)';
+    ctx.beginPath();
+    ctx.arc(px + pillSize / 2, py + pillSize / 2, pillSize / 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `700 ${Math.round(pillSize * 0.54)}px Manrope, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(idx + 1), px + pillSize / 2, py + pillSize / 2 + 0.5);
+  }
+
+  renderFaceStrip(els.facePickerStrip, faces, draftIdx, (idx) => {
+    state.facePickerDraftIndex = idx;
+    renderFacePickerModal();
+  });
+
+  els.facePickerConfirmBtn.textContent = `Обрати обличчя ${draftIdx + 1}`;
+  els.facePickerAddBtn.classList.toggle('hidden', draftIdx === person.selectedFaceIndex);
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+async function addFaceAsSeparatePerson(sourcePerson, faceIndex) {
+  const face = sourcePerson.detectedFaces?.[faceIndex];
+  if (!face || !sourcePerson.sourceCanvas) return;
+
+  const newEntry = {
+    id: makeId(),
+    file: sourcePerson.file,
+    label: `Особа ${state.nextPersonNumber++}`,
+    sourceCanvas: sourcePerson.sourceCanvas,
+    croppedCanvas: null,
+    croppedUrl: null,
+    thumbUrl: null,
+    autoCropRectNorm: face.autoCropRectNorm,
+    adjustment: { scale: 1, offsetX: 0, offsetY: 0 },
+    detectedFaces: sourcePerson.detectedFaces,
+    selectedFaceIndex: faceIndex,
+    features: null,
+    status: 'ANALYZING',
+  };
+
+  state.persons.push(newEntry);
+  if (state.persons.length >= 2) {
+    state.activePair = pairKeyOf(sourcePerson.id, newEntry.id);
+  }
+  closeFacePickerModal();
+  await applyCroppedCanvas(newEntry, newEntry.sourceCanvas, face.autoCropRectNorm, newEntry.adjustment);
+  renderAll();
+
+  try {
+    const extracted = await faceEngine.extractFaceFeatures(newEntry.sourceCanvas, face, (msg) => {
+      state.analyzingStatusText = msg;
+      const statusEl = document.getElementById('analyzing-status-text');
+      if (statusEl) statusEl.textContent = msg;
+    });
+    newEntry.features = extracted.features;
+    newEntry.status = 'READY';
+  } catch (err) {
+    console.warn('Add face extraction failed:', err);
+    newEntry.status = 'READY';
+  }
+
+  recomputeAllPairs(false);
+  renderAll();
+  showSnackbar(`Додано обличчя ${faceIndex + 1} як «${newEntry.label}»`);
 }
 
 /* 16:9 Card Preview Modal */
@@ -896,6 +1189,7 @@ function openAboutModal() {
     els.aboutLiveMetrics.classList.add('hidden');
   }
   els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
+  els.engineRetryBtn.classList.toggle('hidden', !faceEngine.arcFace.initFailed);
   els.aboutModal.classList.remove('hidden');
   syncBodyScrollLock();
 }
@@ -903,6 +1197,45 @@ function openAboutModal() {
 function closeAboutModal() {
   els.aboutModal.classList.add('hidden');
   syncBodyScrollLock();
+}
+
+async function retryArcFaceLoad() {
+  els.engineRetryBtn.disabled = true;
+  els.engineRetryBtn.textContent = 'Завантажуємо ArcFace…';
+  faceEngine.resetArcFaceForRetry();
+
+  const ok = await faceEngine.arcFace.ensureInitialized((msg) => {
+    els.engineStatusBox.textContent = msg;
+  });
+
+  if (ok) {
+    state.arcFaceAvailable = true;
+    state.engineMode = 'ARCFACE';
+    savePref(STORAGE_KEYS.engine, 'ARCFACE');
+
+    for (const person of state.persons) {
+      const face = person.detectedFaces?.[person.selectedFaceIndex];
+      if (person.sourceCanvas && face) {
+        face.features = null;
+        face.arcFaceAvailable = null;
+        const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face);
+        person.features = extracted.features;
+      }
+    }
+
+    recomputeAllPairs(true);
+    renderAll();
+    if (!els.previewModal.classList.contains('hidden')) refreshPreviewCanvas();
+    showSnackbar('ArcFace успішно завантажено!');
+    closeAboutModal();
+  } else {
+    els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
+    showSnackbar('Не вдалося завантажити ArcFace — деталі вказано внизу.');
+  }
+
+  els.engineRetryBtn.disabled = false;
+  els.engineRetryBtn.textContent = 'Спробувати завантажити ArcFace ще раз';
+  els.engineRetryBtn.classList.toggle('hidden', !faceEngine.arcFace.initFailed);
 }
 
 function escapeHtml(str) {
@@ -952,6 +1285,7 @@ function initEvents() {
   els.btnInfo.addEventListener('click', openAboutModal);
   els.aboutCloseBtn.addEventListener('click', closeAboutModal);
   els.aboutDoneBtn.addEventListener('click', closeAboutModal);
+  els.engineRetryBtn.addEventListener('click', retryArcFaceLoad);
   els.aboutModal.addEventListener('click', (e) => {
     if (e.target === els.aboutModal) closeAboutModal();
   });
@@ -1181,6 +1515,77 @@ function initEvents() {
     if (state.editingPersonId) removePerson(state.editingPersonId);
   });
   els.cropSaveBtn.addEventListener('click', saveCropModal);
+  els.cropOpenPickerBtn.addEventListener('click', () => {
+    const targetId = state.editingPersonId;
+    if (!targetId) return;
+    closeCropModal();
+    openFacePickerModal(targetId);
+  });
+
+  // Face picker modal events
+  els.facePickerCloseBtn.addEventListener('click', closeFacePickerModal);
+  els.facePickerModal.addEventListener('click', (e) => {
+    if (e.target === els.facePickerModal) closeFacePickerModal();
+  });
+  els.facePickerCanvas.addEventListener('click', (e) => {
+    const person = state.persons.find((p) => p.id === state.facePickerPersonId);
+    if (!person) return;
+    const rect = els.facePickerCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    const faces = person.detectedFaces || [];
+    if (!faces.length) return;
+
+    // Hit-test smallest box containing the tap point (handles overlapping boxes)
+    let matchedIdx = -1;
+    let bestArea = Infinity;
+    faces.forEach((f, idx) => {
+      const b = f.boxNorm;
+      if (nx >= b.left - 0.015 && nx <= b.right + 0.015 && ny >= b.top - 0.015 && ny <= b.bottom + 0.015) {
+        const area = (b.right - b.left) * (b.bottom - b.top);
+        if (area < bestArea) {
+          bestArea = area;
+          matchedIdx = idx;
+        }
+      }
+    });
+
+    // If tap was just outside a box, pick nearest face center
+    if (matchedIdx === -1) {
+      let bestDist = Infinity;
+      faces.forEach((f, idx) => {
+        const cx = (f.boxNorm.left + f.boxNorm.right) / 2;
+        const cy = (f.boxNorm.top + f.boxNorm.bottom) / 2;
+        const d = Math.hypot(nx - cx, ny - cy);
+        if (d < bestDist && d < 0.22) {
+          bestDist = d;
+          matchedIdx = idx;
+        }
+      });
+    }
+
+    if (matchedIdx !== -1 && matchedIdx !== state.facePickerDraftIndex) {
+      state.facePickerDraftIndex = matchedIdx;
+      renderFacePickerModal();
+    }
+  });
+  els.facePickerConfirmBtn.addEventListener('click', async () => {
+    const person = state.persons.find((p) => p.id === state.facePickerPersonId);
+    const chosenIdx = state.facePickerDraftIndex;
+    closeFacePickerModal();
+    if (!person) return;
+    if (chosenIdx !== person.selectedFaceIndex) {
+      await applyFaceSelectionToPerson(person, chosenIdx, { scale: 1, offsetX: 0, offsetY: 0 });
+      showSnackbar(`Обрано обличчя ${chosenIdx + 1}`);
+    }
+  });
+  els.facePickerAddBtn.addEventListener('click', async () => {
+    const person = state.persons.find((p) => p.id === state.facePickerPersonId);
+    const chosenIdx = state.facePickerDraftIndex;
+    if (!person) return;
+    await addFaceAsSeparatePerson(person, chosenIdx);
+  });
 
   // Global drag & drop
   let dragDepth = 0;
@@ -1221,12 +1626,14 @@ function initEvents() {
   // Escape closes active modal
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (!els.cropModal.classList.contains('hidden')) closeCropModal();
+    if (!els.facePickerModal.classList.contains('hidden')) closeFacePickerModal();
+    else if (!els.cropModal.classList.contains('hidden')) closeCropModal();
     else if (!els.previewModal.classList.contains('hidden')) closePreviewModal();
     else if (!els.aboutModal.classList.contains('hidden')) closeAboutModal();
   });
 
   // Mobile swipe-down-to-dismiss on bottom sheet handle & header
+  attachSheetSwipeDismiss(els.facePickerModal, closeFacePickerModal);
   attachSheetSwipeDismiss(els.cropModal, closeCropModal);
   attachSheetSwipeDismiss(els.previewModal, closePreviewModal);
   attachSheetSwipeDismiss(els.aboutModal, closeAboutModal);

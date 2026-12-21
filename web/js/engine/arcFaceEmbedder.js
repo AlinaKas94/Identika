@@ -105,11 +105,38 @@ export class ArcFaceEmbedder {
     this.initFailed = false;
     this.initPromise = null;
     this.errorReason = null;
+    this.modelBytes = null;
+    this.runtimeReady = false;
     this.patchCanvas = document.createElement('canvas');
     this.patchCanvas.width = INPUT_SIZE;
     this.patchCanvas.height = INPUT_SIZE;
     this.patchCtx = this.patchCanvas.getContext('2d', { willReadFrequently: true });
     this.rgbBuffer = new Uint8Array(INPUT_SIZE * INPUT_SIZE * 3);
+  }
+
+  resetForRetry() {
+    if (this.initialized) return;
+    this.initFailed = false;
+    this.errorReason = null;
+  }
+
+  async fetchModelBytes() {
+    if (this.modelBytes) return this.modelBytes;
+    const modelUrl = new URL(MODEL_URL, document.baseURI).href;
+    const res = await fetch(modelUrl, { cache: 'default' });
+    if (!res.ok) {
+      throw new Error(`Модель ArcFace: HTTP ${res.status} (${MODEL_URL})`);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length < 16) {
+      throw new Error(`Пошкоджений файл моделі (${bytes.length} байт)`);
+    }
+    const magic = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+    if (magic !== 'TFL3') {
+      throw new Error(`Невірний формат файлу моделі (очікувалось TFL3, отримано "${magic}")`);
+    }
+    this.modelBytes = bytes;
+    return bytes;
   }
 
   async ensureInitialized(onStatus) {
@@ -120,34 +147,40 @@ export class ArcFaceEmbedder {
     this.initPromise = (async () => {
       try {
         onStatus?.('Завантажуємо модель ArcFace (~13 МБ)…');
-        const mod = await import(/* @vite-ignore */ LITERT_CDN_ESM);
+        const [mod, modelBytes] = await Promise.all([
+          this.litert ? Promise.resolve(this.litert) : import(/* @vite-ignore */ LITERT_CDN_ESM),
+          this.fetchModelBytes(),
+        ]);
         this.litert = mod;
-        await mod.loadLiteRt(LITERT_WASM_DIR);
 
-        // Try WebGPU first when available, otherwise WASM single-thread fallback
-        const candidates = navigator.gpu ? ['webgpu', 'wasm'] : ['wasm'];
-        let loaded = null;
-        let usedAccel = null;
-        let lastErr = null;
-
-        for (const accel of candidates) {
+        // Avoid conflicts with MediaPipe's global Emscripten Module / ModuleFactory
+        if (!this.runtimeReady) {
           try {
-            loaded = await mod.loadAndCompile(MODEL_URL, { accelerator: accel });
-            usedAccel = accel;
-            break;
-          } catch (err) {
-            lastErr = err;
-            console.warn(`LiteRT ArcFace init failed on ${accel}, trying fallback`, err);
+            if (typeof self !== 'undefined') {
+              self.ModuleFactory = undefined;
+              self.Module = undefined;
+            }
+          } catch {
+            // Ignore read-only globals
           }
+          try {
+            await mod.loadLiteRt(LITERT_WASM_DIR);
+          } catch (err) {
+            const msg = String(err?.message || err);
+            if (!/already loading|already loaded/i.test(msg)) {
+              throw err;
+            }
+          }
+          this.runtimeReady = true;
         }
 
-        if (!loaded) {
-          throw lastErr || new Error('Unable to compile ArcFace model');
-        }
-
+        // Use XNNPACK WASM directly: UINT8 MobileNetV2 ArcFace compiles reliably
+        // on every desktop & mobile OS without WebGPU shader/quantization failures.
+        const loaded = await mod.loadAndCompile(modelBytes, { accelerator: 'wasm' });
         this.model = loaded;
-        this.accelerator = usedAccel;
+        this.accelerator = 'wasm';
         this.initialized = true;
+        this.errorReason = null;
         return true;
       } catch (err) {
         console.warn('ArcFace Web unavailable, falling back to geometry/HOG:', err);
@@ -253,7 +286,11 @@ export class ArcFaceEmbedder {
 
   getStatusLabel() {
     if (this.initialized) return `ArcFace LiteRT (${this.accelerator.toUpperCase()})`;
-    if (this.initFailed) return 'ArcFace недоступний — активний режим «За рисами»';
+    if (this.initFailed) {
+      return this.errorReason
+        ? `ArcFace недоступний (${this.errorReason}) — активний режим «За рисами»`
+        : 'ArcFace недоступний — активний режим «За рисами»';
+    }
     return 'ArcFace буде завантажено при першому аналізі';
   }
 }
