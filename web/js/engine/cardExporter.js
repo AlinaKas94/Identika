@@ -4,8 +4,8 @@
  * and supports clipboard image copy, PNG download, Web Share API, and text copy.
  */
 
-import { PORTRAIT_ASPECT } from './imageUtil.js';
-import { TRAIT_LABELS } from './faceEngine.js';
+import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.2.0';
+import { TRAIT_LABELS } from './faceEngine.js?v=1.2.0';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;
@@ -108,9 +108,15 @@ export function renderHorizontalCard(canvas, first, second, result, cardTheme) {
   ctx.fillText(truncateText(ctx, result.verdict, centerGapWidth), cx, cy + radius + 68);
 
   // Top 3 traits centered below verdict
+  let traitY = cy + radius + 108;
+  if (result.engineMode === 'ARCFACE') {
+    ctx.fillStyle = textSecondary;
+    ctx.font = '600 16px "Inter", system-ui, sans-serif';
+    ctx.fillText('Пропорції зон', cx, traitY - 12);
+    traitY += 16;
+  }
   ctx.fillStyle = textSecondary;
   ctx.font = '400 20px "Inter", system-ui, sans-serif';
-  let traitY = cy + radius + 114;
   result.traits.slice(0, 3).forEach((trait) => {
     const label = `${TRAIT_LABELS[trait.category]} · ${trait.scorePercent}%`;
     ctx.fillText(truncateText(ctx, label, centerGapWidth), cx, traitY);
@@ -290,10 +296,15 @@ export async function shareCardImage(canvas, result) {
 
 export function formatTraitBreakdownText(firstLabel, secondLabel, result) {
   const methodLabel = result.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+  const breakdownHeader =
+    result.engineMode === 'ARCFACE'
+      ? 'Пропорції зон (MediaPipe + HOG):'
+      : 'Розбір за рисами:';
   const lines = [
     `Identika — ${firstLabel} і ${secondLabel}`,
     `Схожість: ${result.overallPercent}% (${result.verdict} · ${methodLabel})`,
     '',
+    breakdownHeader,
     ...result.traits.map(
       (t) => `• ${TRAIT_LABELS[t.category]} — ${t.scorePercent}% (${t.description})`
     ),

@@ -6,13 +6,13 @@
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.2.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
   createThumbnailDataUrl,
   renderCroppedPortrait,
-} from './imageUtil.js';
+} from './imageUtil.js?v=1.2.0';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -317,22 +317,46 @@ export class WebFaceEngine {
       },
     ].sort((a, b) => b.scorePercent - a.scorePercent);
 
+    const avgTraitPercent = Math.round(
+      traits.reduce((sum, t) => sum + t.scorePercent, 0) / Math.max(1, traits.length)
+    );
+    const hasEngineDivergence =
+      effectiveMode === 'ARCFACE' && Math.abs(overallPercent - avgTraitPercent) >= 22;
+
     const topOne = traits[0];
     const topTwo = traits[1];
+    const topZonesText =
+      topOne && topTwo
+        ? `${TRAIT_GENITIVE[topOne.category]} (${topOne.scorePercent}%) та ${TRAIT_GENITIVE[topTwo.category]} (${topTwo.scorePercent}%)`
+        : '';
+
     let summary;
     if (effectiveMode === 'ARCFACE' && arcCosine !== null) {
       if (overallPercent >= 85) {
-        summary = 'Обличчя дуже схожі — майже напевно одна й та сама людина.';
+        summary = 'Дуже висока схожість — майже напевно одна й та сама людина.';
+      } else if (overallPercent >= 74) {
+        summary =
+          'Висока схожість: ймовірно одна людина у різному світлі чи ракурсі або дуже близькі родичі.';
       } else if (overallPercent >= 58) {
         summary =
-          'Помітна або висока схожість: одна людина у різному віці чи ракурсі або близькі родичі.';
+          'Помітна схожість: можливі близькі родичі або одна людина у різному віці чи ракурсі.';
       } else if (overallPercent >= 35) {
-        summary = 'Помірна схожість: є спільні окремі риси або близький типаж.';
+        summary = 'Помірна схожість: є окремі спільні риси або близький типаж, але є помітні відмінності.';
       } else {
-        summary = 'Риси обличчя помітно відрізняються — найімовірніше, це різні люди.';
+        summary = hasEngineDivergence
+          ? 'За оцінкою ArcFace, обличчя помітно відрізняються — найімовірніше, це різні люди (навіть за схожих загальних пропорцій).'
+          : 'Риси обличчя помітно відрізняються — найімовірніше, це різні люди.';
       }
-    } else if (topOne && topTwo) {
-      summary = `Найбільше збігів у зонах: ${TRAIT_GENITIVE[topOne.category]} (${topOne.scorePercent}%) та ${TRAIT_GENITIVE[topTwo.category]} (${topTwo.scorePercent}%).`;
+    } else if (topZonesText) {
+      if (overallPercent >= 74) {
+        summary = `Високий збіг пропорцій — найбільше у зонах: ${topZonesText}.`;
+      } else if (overallPercent >= 58) {
+        summary = `Помітний збіг пропорцій — найбільше у зонах: ${topZonesText}.`;
+      } else if (overallPercent >= 35) {
+        summary = `Схожість помірна; найближчими виявилися зони: ${topZonesText}.`;
+      } else {
+        summary = `Загалом пропорції помітно відрізняються; найменша різниця у зонах: ${topZonesText}.`;
+      }
     } else {
       summary = 'Порівняння виконано за формою та основними рисами обличчя.';
     }
@@ -354,6 +378,8 @@ export class WebFaceEngine {
       pairKey,
       engineMode: effectiveMode,
       overallPercent,
+      avgTraitPercent,
+      hasEngineDivergence,
       verdict,
       summary,
       traits,
@@ -719,28 +745,33 @@ function blendScore(geo, appearance, geoWeight) {
   return clamp(Math.round(geo * geoWeight + appearance * (1 - geoWeight)), 8, 99);
 }
 
-function traitNote(category, score) {
+export function traitNote(category, score) {
   switch (category) {
     case 'FACE_SHAPE':
-      if (score >= 82) return 'Дуже близькі пропорції овалу';
-      if (score >= 66) return 'Схоже співвідношення висоти й ширини';
+      if (score >= 85) return 'Дуже близькі, майже однакові пропорції овалу';
+      if (score >= 68) return 'Схоже співвідношення висоти й ширини';
+      if (score >= 48) return 'Частково схожий овал — є відмінності в ширині';
       return 'Помітно різні контури овалу';
     case 'EYES_BROWS':
-      if (score >= 82) return 'Майже однакова посадка та лінія брів';
-      if (score >= 66) return 'Подібна геометрія очей';
-      return 'Відмінна форма або розріз очей';
+      if (score >= 85) return 'Майже однакова посадка та лінія брів';
+      if (score >= 68) return 'Схожа геометрія очей і брів';
+      if (score >= 48) return 'Частково схожа посадка або розріз очей';
+      return 'Помітно відмінна форма очей і брів';
     case 'NOSE':
-      if (score >= 82) return 'Дуже схожі довжина та ширина носа';
-      if (score >= 66) return 'Близькі пропорції перенісся й крил';
-      return 'Різна форма або довжина носа';
+      if (score >= 85) return 'Дуже близькі довжина та ширина носа';
+      if (score >= 68) return 'Схожі пропорції перенісся й крил';
+      if (score >= 48) return 'Частково схожі пропорції носа';
+      return 'Помітно різна форма або довжина носа';
     case 'LIPS':
-      if (score >= 82) return 'Дуже подібні ширина й повнота губ';
-      if (score >= 66) return 'Схожа лінія рота';
+      if (score >= 85) return 'Дуже близькі ширина й повнота губ';
+      if (score >= 68) return 'Схожа лінія та пропорції рота';
+      if (score >= 48) return 'Частково схожі ширина або повнота губ';
       return 'Помітно різні пропорції губ';
     case 'JAW':
-      if (score >= 82) return 'Близьке звуження щелепи й підборіддя';
-      if (score >= 66) return 'Подібна нижня третина обличчя';
-      return 'Різний контур щелепи';
+      if (score >= 85) return 'Дуже близьке звуження щелепи й підборіддя';
+      if (score >= 68) return 'Схожа нижня третина обличчя';
+      if (score >= 48) return 'Частково схожа лінія щелепи';
+      return 'Помітно різний контур щелепи';
     default:
       return '';
   }

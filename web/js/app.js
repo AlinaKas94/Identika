@@ -9,8 +9,8 @@ import {
   decodeOrientedImage,
   defaultPortraitCropNorm,
   renderCroppedPortrait,
-} from './engine/imageUtil.js';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js';
+} from './engine/imageUtil.js?v=1.2.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.2.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -19,7 +19,7 @@ import {
   formatTraitBreakdownText,
   renderHorizontalCard,
   shareCardImage,
-} from './engine/cardExporter.js';
+} from './engine/cardExporter.js?v=1.2.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -672,6 +672,9 @@ function renderDetailsArea(first, second, result) {
     const warningHtml = result.hasPoseWarning
       ? `<div class="warning-banner">${ICONS.info}<span>Одне з фото повернуте вбік — точність може бути нижчою. Найкраще підходить знімок анфас.</span></div>`
       : '';
+    const divergenceHtml = result.hasEngineDivergence
+      ? `<div class="info-banner" data-testid="engine_divergence_banner">${ICONS.info}<span>Загальний відсоток рахує нейромережа ArcFace, а шкали нижче показують лише геометрію пропорцій зон — у різних людей вони можуть збігатися вище (середнє: ${result.avgTraitPercent}%).</span></div>`
+      : '';
     const traitsHtml = result.traits
       .map(
         (t) => `
@@ -698,6 +701,7 @@ function renderDetailsArea(first, second, result) {
           <span class="score-pill">${result.overallPercent}%</span>
         </div>
         ${warningHtml}
+        ${divergenceHtml}
         <div class="traits-list">${traitsHtml}</div>
         <hr class="divider" />
         <p class="trait-summary">${escapeHtml(result.summary)}</p>

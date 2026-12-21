@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=1.2.0" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -541,7 +541,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 1.0.0</span>
+              <span class="version-pill">Версія 1.2.0</span>
             </div>
           </div>
           <button
@@ -605,10 +605,16 @@
               Відсоток показує схожість самих людей (будову та риси обличчя), а не однаковість
               знімків, світла чи фону.<br /><br />
               • 85–99% — дуже висока схожість: майже напевно одна й та сама людина.<br />
-              • 58–84% — помітна або висока схожість: одна людина (у різному віці чи ракурсі) або
+              • 74–84% — висока схожість: ймовірно одна людина у різному світлі чи ракурсі або дуже
               близькі родичі.<br />
-              • 35–57% — помірна схожість: спільні окремі риси або близький типаж.<br />
-              • до 34% — невисока схожість: найімовірніше, це різні люди.
+              • 58–73% — помітна схожість: можливі близькі родичі або одна людина у різному віці чи
+              ракурсі.<br />
+              • 35–57% — помірна схожість: окремі спільні риси або близький типаж, але є помітні
+              відмінності.<br />
+              • до 34% — невисока схожість: найімовірніше, це різні люди.<br /><br />
+              Важливо: у режимі <strong>ArcFace</strong> головний відсоток рахує нейромережа, а 5
+              шкал зон нижче завжди показують окремо геометрію пропорцій — у різних людей вони
+              можуть бути вищими за підсумковий результат.
             </p>
           </div>
 
@@ -661,6 +667,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js"></script>
+    <script type="module" src="./js/app.js?v=1.2.0"></script>
   </body>
 </html>

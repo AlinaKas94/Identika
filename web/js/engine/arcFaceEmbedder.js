@@ -269,6 +269,7 @@ export class ArcFaceEmbedder {
       };
     } catch (err) {
       console.warn('ArcFace inference error:', err);
+      this.errorReason = err?.message || String(err);
       return null;
     } finally {
       try {
@@ -285,7 +286,11 @@ export class ArcFaceEmbedder {
   }
 
   getStatusLabel() {
-    if (this.initialized) return `ArcFace LiteRT (${this.accelerator.toUpperCase()})`;
+    if (this.initialized) {
+      return this.errorReason
+        ? `ArcFace LiteRT (${this.accelerator.toUpperCase()}) — помилка: ${this.errorReason}`
+        : `ArcFace LiteRT (${this.accelerator.toUpperCase()})`;
+    }
     if (this.initFailed) {
       return this.errorReason
         ? `ArcFace недоступний (${this.errorReason}) — активний режим «За рисами»`

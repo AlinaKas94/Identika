@@ -776,6 +776,27 @@ svg {
   margin-top: 1px;
 }
 
+.info-banner {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary-soft) 72%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+  color: var(--text-primary);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.info-banner svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  color: var(--primary);
+}
+
 .traits-list {
   margin-top: 18px;
   display: flex;
