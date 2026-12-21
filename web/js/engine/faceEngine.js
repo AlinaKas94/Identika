@@ -6,13 +6,14 @@
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.2.0';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.3.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
+  createDetectionFallbackCanvas,
   createThumbnailDataUrl,
   renderCroppedPortrait,
-} from './imageUtil.js?v=1.2.0';
+} from './imageUtil.js?v=1.3.0';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -76,8 +77,12 @@ export function calibrateArcFaceCosineToPercent(cosSim) {
 
 export class WebFaceEngine {
   constructor() {
+    this.visionModule = null;
+    this.fileset = null;
     this.landmarker = null;
+    this.sensitiveLandmarker = null;
     this.initPromise = null;
+    this.sensitiveInitPromise = null;
     this.arcFace = new ArcFaceEmbedder();
     this.detectorReady = false;
   }
@@ -89,34 +94,10 @@ export class WebFaceEngine {
     onStatus?.('Завантажуємо детектор обличчя…');
     this.initPromise = (async () => {
       const vision = await import(/* @vite-ignore */ MEDIAPIPE_CDN_ESM);
+      this.visionModule = vision;
       const { FilesetResolver, FaceLandmarker } = vision;
-      const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_DIR);
-
-      try {
-        this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: FACE_LANDMARKER_MODEL,
-            delegate: 'GPU',
-          },
-          runningMode: 'IMAGE',
-          numFaces: 6,
-          minFaceDetectionConfidence: 0.45,
-          minFacePresenceConfidence: 0.45,
-          outputFacialTransformationMatrixes: true,
-        });
-      } catch {
-        this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: FACE_LANDMARKER_MODEL,
-            delegate: 'CPU',
-          },
-          runningMode: 'IMAGE',
-          numFaces: 6,
-          minFaceDetectionConfidence: 0.45,
-          minFacePresenceConfidence: 0.45,
-          outputFacialTransformationMatrixes: true,
-        });
-      }
+      this.fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_DIR);
+      this.landmarker = await createLandmarkerWithFallback(FaceLandmarker, this.fileset, 0.45);
       this.detectorReady = true;
       return this.landmarker;
     })();
@@ -127,6 +108,27 @@ export class WebFaceEngine {
       this.initPromise = null;
       throw err;
     }
+  }
+
+  async ensureSensitiveDetector() {
+    if (this.sensitiveLandmarker) return this.sensitiveLandmarker;
+    if (this.sensitiveInitPromise) return this.sensitiveInitPromise;
+    if (!this.visionModule || !this.fileset) return this.landmarker;
+
+    this.sensitiveInitPromise = (async () => {
+      try {
+        this.sensitiveLandmarker = await createLandmarkerWithFallback(
+          this.visionModule.FaceLandmarker,
+          this.fileset,
+          0.25
+        );
+        return this.sensitiveLandmarker;
+      } catch {
+        return this.landmarker;
+      }
+    })();
+
+    return this.sensitiveInitPromise;
   }
 
   resetArcFaceForRetry() {
@@ -159,18 +161,45 @@ export class WebFaceEngine {
   async analyzeCanvas(canvas, onStatus) {
     const landmarker = await this.ensureDetector(onStatus);
     onStatus?.('Знаходимо обличчя на фото…');
-    const res = landmarker.detect(canvas);
-    const faces = res?.faceLandmarks || [];
+
+    let res = landmarker.detect(canvas);
+    let faces = res?.faceLandmarks || [];
+    let mapBack = (nx, ny) => ({ x: nx, y: ny });
+    let usedAutoEnhance = false;
+    let detectionVariant = 'original';
+
+    if (!faces.length) {
+      const sensitive = await this.ensureSensitiveDetector();
+      const fallbackOrder = ['upscaled_smooth', 'deblock_strong', 'padded_soft'];
+
+      for (const variant of fallbackOrder) {
+        onStatus?.('Покращуємо фото та шукаємо обличчя ще раз…');
+        // Yield briefly so the browser can paint the status text
+        await new Promise((r) => setTimeout(r, 0));
+        const prepared = createDetectionFallbackCanvas(canvas, variant);
+        const attempt = (sensitive || landmarker).detect(prepared.canvas);
+        if (attempt?.faceLandmarks?.length) {
+          res = attempt;
+          faces = attempt.faceLandmarks;
+          mapBack = prepared.mapBack;
+          usedAutoEnhance = true;
+          detectionVariant = variant;
+          break;
+        }
+      }
+    }
+
     if (!faces.length) return null;
 
     const w = canvas.width;
     const h = canvas.height;
 
-    // Build all detected face candidates sorted largest-first
+    // Build all detected face candidates sorted largest-first, mapped back to canvas pixels
     const candidates = faces
       .map((lm, i) => {
-        const box = computeBoundingBox(lm, w, h);
-        const pts = lm.map((p) => ({ x: p.x * w, y: p.y * h }));
+        const mappedLm = lm.map((p) => mapBack(p.x, p.y));
+        const box = computeBoundingBox(mappedLm, w, h);
+        const pts = mappedLm.map((p) => ({ x: p.x * w, y: p.y * h }));
         const autoCropRectNorm = computeHeadAndShouldersCropNorm(box, w, h);
         const pose = extractHeadPose(res?.facialTransformationMatrixes?.[i]);
         const fiveLandmarks = extractFiveArcFaceLandmarks(pts);
@@ -213,6 +242,8 @@ export class WebFaceEngine {
       autoCropRectNorm: primary.autoCropRectNorm,
       features,
       arcFaceAvailable,
+      usedAutoEnhance,
+      detectionVariant,
     };
   }
 
@@ -391,6 +422,33 @@ export class WebFaceEngine {
   getEngineStatusSummary() {
     const det = this.detectorReady ? 'MediaPipe FaceLandmarker готовий' : 'MediaPipe FaceLandmarker завантажується при першому фото';
     return `${det} · ${this.arcFace.getStatusLabel()}`;
+  }
+}
+
+async function createLandmarkerWithFallback(FaceLandmarker, fileset, minConfidence) {
+  const commonOptions = {
+    runningMode: 'IMAGE',
+    numFaces: 6,
+    minFaceDetectionConfidence: minConfidence,
+    minFacePresenceConfidence: minConfidence,
+    outputFacialTransformationMatrixes: true,
+  };
+  try {
+    return await FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath: FACE_LANDMARKER_MODEL,
+        delegate: 'GPU',
+      },
+      ...commonOptions,
+    });
+  } catch {
+    return await FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath: FACE_LANDMARKER_MODEL,
+        delegate: 'CPU',
+      },
+      ...commonOptions,
+    });
   }
 }
 

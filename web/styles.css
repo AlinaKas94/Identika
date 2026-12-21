@@ -1832,3 +1832,24 @@ svg {
     height: 26px;
   }
 }
+
+/* Crop Quick Actions & Enhance Toggle */
+.crop-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.crop-enhance-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+}
+
+.crop-enhance-chip svg {
+  width: 16px;
+  height: 16px;
+}

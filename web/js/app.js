@@ -5,12 +5,15 @@
 
 import {
   clamp,
+  createEnhancedCanvas,
   createThumbnailDataUrl,
   decodeOrientedImage,
   defaultPortraitCropNorm,
+  isHeicFile,
+  isSupportedImageFile,
   renderCroppedPortrait,
-} from './engine/imageUtil.js?v=1.2.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.2.0';
+} from './engine/imageUtil.js?v=1.3.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.3.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -19,7 +22,7 @@ import {
   formatTraitBreakdownText,
   renderHorizontalCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.2.0';
+} from './engine/cardExporter.js?v=1.3.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -84,6 +87,7 @@ const state = {
 // Crop editor scratch state
 let cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
 let cropDraftFaceIndex = 0;
+let cropDraftEnhanced = false;
 let cropDragging = false;
 let cropDragStart = { x: 0, y: 0, offsetX: 0, offsetY: 0 };
 let resetCropGestures = () => {};
@@ -128,6 +132,7 @@ const els = {
   cropZoomSlider: document.getElementById('crop-zoom-slider'),
   cropZoomReadout: document.getElementById('crop-zoom-readout'),
   cropAutoBtn: document.getElementById('crop-auto-btn'),
+  cropEnhanceBtn: document.getElementById('crop-enhance-btn'),
   cropLabelInput: document.getElementById('crop-label-input'),
   cropReplaceBtn: document.getElementById('crop-replace-btn'),
   cropRemoveBtn: document.getElementById('crop-remove-btn'),
@@ -274,14 +279,19 @@ function makeId() {
 }
 
 function addFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+  const files = Array.from(fileList || []).filter((f) => isSupportedImageFile(f));
   if (!files.length) return;
 
   const newEntries = files.map((file) => ({
     id: makeId(),
     file,
     label: `Особа ${state.nextPersonNumber++}`,
+    rawSourceCanvas: null,
+    enhancedSourceCanvas: null,
     sourceCanvas: null,
+    enhanced: false,
+    usedAutoEnhance: false,
+    decodeErrorMessage: null,
     croppedCanvas: null,
     croppedUrl: null,
     thumbUrl: null,
@@ -310,7 +320,12 @@ function replacePersonFile(personId, file) {
 
   if (person.croppedUrl) URL.revokeObjectURL(person.croppedUrl);
   person.file = file;
+  person.rawSourceCanvas = null;
+  person.enhancedSourceCanvas = null;
   person.sourceCanvas = null;
+  person.enhanced = false;
+  person.usedAutoEnhance = false;
+  person.decodeErrorMessage = null;
   person.croppedCanvas = null;
   person.croppedUrl = null;
   person.thumbUrl = null;
@@ -378,29 +393,55 @@ function enqueuePersonAnalysis(person) {
     .catch((err) => console.error('Queue error:', err));
 }
 
-async function analyzePerson(person) {
+function getOrCreateEnhancedSource(person) {
+  if (!person.rawSourceCanvas) return null;
+  if (!person.enhancedSourceCanvas) {
+    person.enhancedSourceCanvas = createEnhancedCanvas(person.rawSourceCanvas, {
+      smoothRadius: 1,
+      sharpenAmount: 0.55,
+      contrastStrength: 0.55,
+      minSideTarget: 960,
+      maxSideLimit: 1400,
+    });
+  }
+  return person.enhancedSourceCanvas;
+}
+
+async function analyzePerson(person, options = {}) {
   // Check person wasn't removed while waiting in queue
   if (!state.persons.includes(person)) return;
-
-  let sourceCanvas;
-  try {
-    sourceCanvas = await decodeOrientedImage(person.file);
-  } catch (err) {
-    console.warn('Decode failed:', err);
-    if (!state.persons.includes(person)) return;
-    person.status = 'DECODE_ERROR';
-    renderAll();
-    return;
-  }
-
-  if (!state.persons.includes(person)) return;
-  person.sourceCanvas = sourceCanvas;
 
   const updateAnalyzingStatus = (msg) => {
     state.analyzingStatusText = msg;
     const statusEl = document.getElementById('analyzing-status-text');
     if (statusEl) statusEl.textContent = msg;
   };
+
+  if (!person.rawSourceCanvas || options.forceRedecode) {
+    try {
+      updateAnalyzingStatus('Читаємо фото…');
+      person.rawSourceCanvas = await decodeOrientedImage(person.file, updateAnalyzingStatus);
+      person.enhancedSourceCanvas = null;
+      person.decodeErrorMessage = null;
+    } catch (err) {
+      console.warn('Decode failed:', err);
+      if (!state.persons.includes(person)) return;
+      const isHeic = await isHeicFile(person.file);
+      person.decodeErrorMessage = isHeic
+        ? 'Не вдалося розкодувати файл HEIC/HEIF у браузері. Перевірте інтернет-зʼєднання (для завантаження декодера) або збережіть фото у JPG/PNG.'
+        : 'Перевірте файл зображення або спробуйте ще раз чи замініть фото.';
+      person.status = 'DECODE_ERROR';
+      state.analyzingStatusText = 'Аналізуємо портрети…';
+      renderAll();
+      return;
+    }
+  }
+
+  if (!state.persons.includes(person)) return;
+  const sourceCanvas = person.enhanced
+    ? getOrCreateEnhancedSource(person) || person.rawSourceCanvas
+    : person.rawSourceCanvas;
+  person.sourceCanvas = sourceCanvas;
 
   let analysis = null;
   try {
@@ -422,12 +463,14 @@ async function analyzePerson(person) {
     const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
     await applyCroppedCanvas(person, sourceCanvas, fallbackRect, { scale: 1, offsetX: 0, offsetY: 0 });
     person.status = 'NO_FACE';
+    state.analyzingStatusText = 'Аналізуємо портрети…';
     renderAll();
     return;
   }
 
   person.detectedFaces = analysis.detectedFaces || [];
   person.selectedFaceIndex = analysis.selectedFaceIndex || 0;
+  person.usedAutoEnhance = Boolean(analysis.usedAutoEnhance);
   await applyCroppedCanvas(person, sourceCanvas, analysis.autoCropRectNorm, {
     scale: 1,
     offsetX: 0,
@@ -444,6 +487,8 @@ async function analyzePerson(person) {
     showSnackbar(
       `Знайдено ${formatFacesCount(person.detectedFaces.length)} — натисніть бейдж на фото, щоб обрати потрібну.`
     );
+  } else if (person.usedAutoEnhance) {
+    showSnackbar('Обличчя знайдено після автоматичного покращення фото.');
   }
 
   recomputeAllPairs(false);
@@ -672,6 +717,10 @@ function renderDetailsArea(first, second, result) {
     const warningHtml = result.hasPoseWarning
       ? `<div class="warning-banner">${ICONS.info}<span>Одне з фото повернуте вбік — точність може бути нижчою. Найкраще підходить знімок анфас.</span></div>`
       : '';
+    const autoEnhanceHtml =
+      first?.usedAutoEnhance || second?.usedAutoEnhance || first?.enhanced || second?.enhanced
+        ? `<div class="info-banner" data-testid="auto_enhance_banner">${ICONS.info}<span>Застосовано покращення зображення (згладжування пікселів і контраст), щоб надійніше знайти обличчя — точність на стиснутих фото може бути дещо нижчою.</span></div>`
+        : '';
     const divergenceHtml = result.hasEngineDivergence
       ? `<div class="info-banner" data-testid="engine_divergence_banner">${ICONS.info}<span>Загальний відсоток рахує нейромережа ArcFace, а шкали нижче показують лише геометрію пропорцій зон — у різних людей вони можуть збігатися вище (середнє: ${result.avgTraitPercent}%).</span></div>`
       : '';
@@ -701,6 +750,7 @@ function renderDetailsArea(first, second, result) {
           <span class="score-pill">${result.overallPercent}%</span>
         </div>
         ${warningHtml}
+        ${autoEnhanceHtml}
         ${divergenceHtml}
         <div class="traits-list">${traitsHtml}</div>
         <hr class="divider" />
@@ -741,10 +791,13 @@ function renderDetailsArea(first, second, result) {
   }
 
   if (decodeErr) {
+    const errMsg =
+      decodeErr.decodeErrorMessage ||
+      'Перевірте файл зображення або спробуйте ще раз чи замініть фото.';
     els.detailsArea.innerHTML = `
       <div class="error-card">
         <h2 class="error-card-title">Не вдалося відкрити вибране фото</h2>
-        <p class="error-card-body">Перевірте файл зображення або спробуйте ще раз чи замініть фото.</p>
+        <p class="error-card-body">${escapeHtml(errMsg)}</p>
         <div class="btn-row">
           <button type="button" id="btn-retry-decode" class="btn btn-primary">Повторити</button>
           <button type="button" id="btn-replace-decode" class="btn btn-outlined">Замінити фото</button>
@@ -762,13 +815,41 @@ function renderDetailsArea(first, second, result) {
     return;
   }
 
-  if (state.persons.length >= 2 && (first?.status === 'NO_FACE' || second?.status === 'NO_FACE')) {
+  const noFacePerson =
+    first?.status === 'NO_FACE'
+      ? first
+      : second?.status === 'NO_FACE'
+        ? second
+        : state.persons.find((p) => p.status === 'NO_FACE');
+
+  if (noFacePerson && !isAnalyzingAny) {
+    const canEnhanceRetry = Boolean(noFacePerson.rawSourceCanvas) && !noFacePerson.enhanced;
     els.detailsArea.innerHTML = `
       <div class="error-card">
         <h2 class="error-card-title">Обличчя не знайдено</h2>
-        <p class="error-card-body">Не вдалося знайти обличчя на одному з фото. Оберіть чіткіший портрет анфас.</p>
+        <p class="error-card-body">Не вдалося знайти обличчя — іноді заважає пікселізація, сильне стиснення або замалий розмір. Спробуйте покращити фото або обрати чіткіший портрет анфас.</p>
+        <div class="btn-row">
+          ${canEnhanceRetry ? `<button type="button" id="btn-enhance-retry" class="btn btn-primary" data-testid="enhance_retry_button">Покращити й повторити</button>` : ''}
+          <button type="button" id="btn-replace-noface" class="btn btn-outlined">Замінити фото</button>
+        </div>
       </div>
     `;
+    document.getElementById('btn-enhance-retry')?.addEventListener('click', () => {
+      noFacePerson.enhanced = true;
+      noFacePerson.enhancedSourceCanvas = createEnhancedCanvas(noFacePerson.rawSourceCanvas, {
+        smoothRadius: 2,
+        sharpenAmount: 0.45,
+        contrastStrength: 0.7,
+        minSideTarget: 960,
+        maxSideLimit: 1400,
+      });
+      noFacePerson.status = 'ANALYZING';
+      renderAll();
+      enqueuePersonAnalysis(noFacePerson);
+    });
+    document.getElementById('btn-replace-noface')?.addEventListener('click', () => {
+      openReplacePicker(noFacePerson.id);
+    });
     return;
   }
 
@@ -832,11 +913,15 @@ function openCropModal(personId) {
   state.editingPersonId = personId;
   cropDraft = { ...person.adjustment };
   cropDraftFaceIndex = person.selectedFaceIndex || 0;
+  cropDraftEnhanced = Boolean(person.enhanced);
   els.cropLabelInput.value = person.label;
   els.cropZoomSlider.value = String(cropDraft.scale);
   els.cropZoomReadout.textContent = `${cropDraft.scale.toFixed(1)}×`;
   els.cropAutoBtn.disabled =
     cropDraft.scale === 1 && cropDraft.offsetX === 0 && cropDraft.offsetY === 0;
+  els.cropEnhanceBtn.classList.toggle('active', cropDraftEnhanced);
+  els.cropEnhanceBtn.setAttribute('aria-pressed', String(cropDraftEnhanced));
+  els.cropEnhanceBtn.classList.toggle('hidden', !person.rawSourceCanvas);
 
   const faces = person.detectedFaces || [];
   const hasMulti = faces.length >= 2;
@@ -882,9 +967,12 @@ function drawCropPreview() {
 
   const selectedFace = person.detectedFaces?.[cropDraftFaceIndex];
   const baseRect = selectedFace?.autoCropRectNorm || person.autoCropRectNorm;
+  const previewSource = cropDraftEnhanced
+    ? getOrCreateEnhancedSource(person) || person.sourceCanvas
+    : person.rawSourceCanvas || person.sourceCanvas;
 
-  if (person.sourceCanvas && baseRect) {
-    const rendered = renderCroppedPortrait(person.sourceCanvas, baseRect, cropDraft);
+  if (previewSource && baseRect) {
+    const rendered = renderCroppedPortrait(previewSource, baseRect, cropDraft);
     ctx.drawImage(rendered, 0, 0);
   } else if (person.croppedCanvas) {
     ctx.drawImage(person.croppedCanvas, 0, 0);
@@ -937,6 +1025,26 @@ async function saveCropModal() {
   if (!person) return;
   const cleanLabel = els.cropLabelInput.value.trim().slice(0, 24) || person.label;
   person.label = cleanLabel;
+
+  const enhanceChanged = cropDraftEnhanced !== Boolean(person.enhanced);
+  if (enhanceChanged && person.rawSourceCanvas) {
+    person.enhanced = cropDraftEnhanced;
+    person.adjustment = { scale: 1, offsetX: 0, offsetY: 0 };
+    person.detectedFaces = [];
+    person.selectedFaceIndex = 0;
+    person.features = null;
+    person.status = 'ANALYZING';
+    for (const key of Array.from(state.results.keys())) {
+      if (key.includes(person.id)) state.results.delete(key);
+    }
+    closeCropModal();
+    renderAll();
+    enqueuePersonAnalysis(person);
+    showSnackbar(
+      person.enhanced ? 'Покращення якості увімкнено — оновлюємо аналіз' : 'Повернено оригінал фото'
+    );
+    return;
+  }
 
   const faceChanged =
     (person.detectedFaces?.length || 0) >= 2 && cropDraftFaceIndex !== person.selectedFaceIndex;
@@ -1081,7 +1189,12 @@ async function addFaceAsSeparatePerson(sourcePerson, faceIndex) {
     id: makeId(),
     file: sourcePerson.file,
     label: `Особа ${state.nextPersonNumber++}`,
+    rawSourceCanvas: sourcePerson.rawSourceCanvas,
+    enhancedSourceCanvas: sourcePerson.enhancedSourceCanvas,
     sourceCanvas: sourcePerson.sourceCanvas,
+    enhanced: Boolean(sourcePerson.enhanced),
+    usedAutoEnhance: Boolean(sourcePerson.usedAutoEnhance),
+    decodeErrorMessage: null,
     croppedCanvas: null,
     croppedUrl: null,
     thumbUrl: null,
@@ -1379,6 +1492,12 @@ function initEvents() {
     els.cropAutoBtn.disabled = true;
     drawCropPreview();
   });
+  els.cropEnhanceBtn.addEventListener('click', () => {
+    cropDraftEnhanced = !cropDraftEnhanced;
+    els.cropEnhanceBtn.classList.toggle('active', cropDraftEnhanced);
+    els.cropEnhanceBtn.setAttribute('aria-pressed', String(cropDraftEnhanced));
+    drawCropPreview();
+  });
   els.cropZoomSlider.addEventListener('input', () => {
     const nextScale = clamp(parseFloat(els.cropZoomSlider.value) || 1, 1, 3);
     const maxOffset = Math.max(0, (nextScale - 1) / (2 * nextScale));
@@ -1619,9 +1738,9 @@ function initEvents() {
     if (!items) return;
     const files = [];
     for (const item of items) {
-      if (item.type.startsWith('image/')) {
+      if (item.kind === 'file') {
         const f = item.getAsFile();
-        if (f) files.push(f);
+        if (f && isSupportedImageFile(f)) files.push(f);
       }
     }
     if (files.length) addFiles(files);

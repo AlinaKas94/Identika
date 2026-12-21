@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=1.2.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.3.0" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -228,14 +228,14 @@
     <input
       id="input-multi-photo"
       type="file"
-      accept="image/*"
+      accept="image/*,.heic,.heif,.avif"
       multiple
       class="visually-hidden"
     />
     <input
       id="input-replace-photo"
       type="file"
-      accept="image/*"
+      accept="image/*,.heic,.heif,.avif"
       class="visually-hidden"
     />
 
@@ -302,19 +302,35 @@
             />
             <span id="crop-zoom-readout" class="crop-zoom-readout">1.0×</span>
           </div>
-          <button
-            id="crop-auto-btn"
-            type="button"
-            class="text-btn"
-            data-testid="crop_auto_reset_button"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="m14.17 10.83-1-1 3.5-3.5 1 1-3.5 3.5zM11 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3zm8 5 .63 1.37L21 9l-1.37.63L19 11l-.63-1.37L17 9l1.37-.63L19 7zM4.41 20.59 3 19.17l8.29-8.29 1.42 1.42-8.3 8.29z"
-              />
-            </svg>
-            <span>Автокадр</span>
-          </button>
+          <div class="crop-quick-actions">
+            <button
+              id="crop-auto-btn"
+              type="button"
+              class="text-btn"
+              data-testid="crop_auto_reset_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="m14.17 10.83-1-1 3.5-3.5 1 1-3.5 3.5zM11 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3zm8 5 .63 1.37L21 9l-1.37.63L19 11l-.63-1.37L17 9l1.37-.63L19 7zM4.41 20.59 3 19.17l8.29-8.29 1.42 1.42-8.3 8.29z"
+                />
+              </svg>
+              <span>Автокадр</span>
+            </button>
+            <button
+              id="crop-enhance-btn"
+              type="button"
+              class="filter-chip crop-enhance-chip"
+              aria-pressed="false"
+              data-testid="crop_enhance_toggle_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M7.5 5.6 10 7 8.6 4.5 10 2 7.5 3.4 5 2l1.4 2.5L5 7l2.5-1.4zm12 9.8L17 14l1.4 2.5L17 19l2.5-1.4L22 19l-1.4-2.5L22 14l-2.5 1.4zM22 2l-2.5 1.4L17 2l1.4 2.5L17 7l2.5-1.4L22 7l-1.4-2.5L22 2zm-7.63 5.29a.996.996 0 0 0-1.41 0L1.29 18.96a.996.996 0 0 0 0 1.41l2.34 2.34c.39.39 1.02.39 1.41 0L16.7 11.05a.996.996 0 0 0 0-1.41l-2.33-2.35zm-1.03 5.49-2.12-2.12 2.44-2.44 2.12 2.12-2.44 2.44z"
+                />
+              </svg>
+              <span>Покращити якість</span>
+            </button>
+          </div>
 
           <div class="field-group">
             <label for="crop-label-input" class="field-label">Підпис (необов'язково)</label>
@@ -541,7 +557,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 1.2.0</span>
+              <span class="version-pill">Версія 1.3.0</span>
             </div>
           </div>
           <button
@@ -629,7 +645,9 @@
             </div>
             <p>
               Усі фото обробляються виключно у вашому браузері на вашому пристрої. Зображення нікуди
-              не завантажуються і не покидають пам'ять сторінки.
+              не завантажуються і не покидають пам'ять сторінки. Формати <strong>HEIC / HEIF</strong>
+              також конвертуються локально у браузері (у Chrome/Firefox модуль завантажується лише
+              за потреби).
             </p>
           </div>
 
@@ -667,6 +685,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=1.2.0"></script>
+    <script type="module" src="./js/app.js?v=1.3.0"></script>
   </body>
 </html>
