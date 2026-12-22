@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=1.5.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.0" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -106,11 +106,12 @@
                 <div class="portrait-slot" id="slot-first" data-testid="portrait_slot_first"></div>
                 <div class="portrait-slot" id="slot-second" data-testid="portrait_slot_second"></div>
               </div>
-              <div
+              <button
                 id="score-badge"
+                type="button"
                 class="score-badge hidden"
-                role="status"
-                aria-live="polite"
+                aria-label="Порівняти обличчя накладкою"
+                title="Натисніть, щоб порівняти накладкою"
                 data-testid="similarity_score_badge"
               >
                 <svg class="score-ring" viewBox="0 0 92 92" aria-hidden="true">
@@ -128,7 +129,7 @@
                   <span id="score-number" class="score-number">0</span>
                   <span class="score-unit">%</span>
                 </div>
-              </div>
+              </button>
             </div>
 
             <!-- Mobile placement of engine toggle (shown via CSS on narrow screens) -->
@@ -455,6 +456,84 @@
       </div>
     </div>
 
+    <!-- Modal / Sheet: Face Overlay Comparison (Split / Opacity) -->
+    <div
+      id="overlay-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="overlay-modal-title"
+      data-testid="face_overlay_modal"
+    >
+      <div class="modal-card modal-narrow">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 id="overlay-modal-title" class="modal-title">Порівняння накладкою</h2>
+          <button
+            id="overlay-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Закрити"
+            data-testid="overlay_dialog_close_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body modal-center">
+          <div class="chip-row overlay-mode-row" role="tablist" aria-label="Режим накладки">
+            <button
+              id="overlay-mode-split"
+              type="button"
+              class="filter-chip active"
+              role="tab"
+              aria-selected="true"
+              data-testid="overlay_mode_split_chip"
+            >
+              Шторка
+            </button>
+            <button
+              id="overlay-mode-blend"
+              type="button"
+              class="filter-chip"
+              role="tab"
+              aria-selected="false"
+              data-testid="overlay_mode_blend_chip"
+            >
+              Прозорість
+            </button>
+          </div>
+          <div id="overlay-canvas-frame" class="overlay-frame" data-testid="overlay_canvas_frame">
+            <canvas id="overlay-canvas" width="480" height="600"></canvas>
+          </div>
+          <div class="overlay-slider-wrap">
+            <input
+              id="overlay-slider"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              value="50"
+              class="zoom-slider"
+              aria-label="Позиція порівняння"
+              data-testid="overlay_slider"
+            />
+            <div class="overlay-end-labels">
+              <span id="overlay-label-first">Особа 1</span>
+              <span id="overlay-percent-readout" class="overlay-pct-pill">50%</span>
+              <span id="overlay-label-second">Особа 2</span>
+            </div>
+          </div>
+          <p id="overlay-hint" class="crop-hint">
+            Рухайте шторку прямо по фото або повзунком, щоб порівняти вирівняні обличчя.
+          </p>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal / Sheet: 16:9 Horizontal Card Preview -->
     <div
       id="preview-modal"
@@ -570,7 +649,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 1.5.1</span>
+              <span class="version-pill">Версія 1.6.0</span>
             </div>
           </div>
           <button
@@ -617,8 +696,8 @@
             </div>
             <p>
               • <strong>ArcFace</strong> — нейромережа MobileFaceNet WebFace600K (512-d, FP32,
-              ONNX Runtime Web), яка точніше розділяє схожих людей і впізнає обличчя навіть за
-              різного світла чи легкого повороту голови.<br />
+              ONNX Runtime Web) із подвійним проходом (оригінал + дзеркало, TTA), яка точніше
+              розділяє схожих людей і впізнає обличчя за різного світла чи легкого повороту голови.<br />
               • <strong>За рисами</strong> — геометричний алгоритм за 478 точками MediaPipe та
               128-d дескриптором градієнтів (HOG), що працює миттєво й без нейромережі.
             </p>
@@ -663,7 +742,7 @@
               Усі фото обробляються виключно у вашому браузері на вашому пристрої. Зображення нікуди
               не завантажуються і не покидають пам'ять сторінки. Формати <strong>HEIC / HEIF</strong>
               також конвертуються локально у браузері (у Chrome/Firefox модуль завантажується лише
-              за потреби).
+              за потреби). Після першого запуску модель і сайт кешуються для швидкої офлайн-роботи.
             </p>
           </div>
 
@@ -701,6 +780,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=1.5.1"></script>
+    <script type="module" src="./js/app.js?v=1.6.0"></script>
   </body>
 </html>

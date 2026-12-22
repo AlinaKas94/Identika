@@ -6,7 +6,7 @@
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.5.0';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.6.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
@@ -15,7 +15,7 @@ import {
   cropRegionCanvas,
   renderCroppedPortrait,
   rotateCanvas,
-} from './imageUtil.js?v=1.5.0';
+} from './imageUtil.js?v=1.6.0';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -492,6 +492,7 @@ export class WebFaceEngine {
             embeddingDims: EMBEDDING_DIM,
             avgInferenceMs: avgArcMs,
             fivePointAligned: Boolean(first.arcFaceUsedFivePoint && second.arcFaceUsedFivePoint),
+            ttaUsed: Boolean(first.arcFaceTtaUsed && second.arcFaceTtaUsed),
             alternateModePercent: hogOverallPct,
             alternateModeLabel: 'За рисами',
           }
@@ -502,6 +503,7 @@ export class WebFaceEngine {
             embeddingDims: first.appearanceDescriptor.length,
             avgInferenceMs: null,
             fivePointAligned: false,
+            ttaUsed: false,
             alternateModePercent: arcOverallPct,
             alternateModeLabel: arcOverallPct !== null ? 'ArcFace' : null,
           };
@@ -590,6 +592,15 @@ export class WebFaceEngine {
               : 'Невисока схожість';
 
     const hasStrongTurn = (f) => Math.abs(f.headEulerAngleY) > 22 || Math.abs(f.headEulerAngleX) > 20;
+    const poseDiffYaw = Math.abs((first.headEulerAngleY || 0) - (second.headEulerAngleY || 0));
+    const poseDiffPitch = Math.abs((first.headEulerAngleX || 0) - (second.headEulerAngleX || 0));
+    const hasPoseWarning = hasStrongTurn(first) || hasStrongTurn(second);
+    const hasPoseDiffWarning = poseDiffYaw > 24 || poseDiffPitch > 20;
+    const qualityHints = buildQualityHints(first.quality, second.quality, {
+      hasPoseWarning,
+      hasPoseDiffWarning,
+      poseDiffYaw: Math.round(poseDiffYaw),
+    });
 
     return {
       pairKey,
@@ -600,7 +611,10 @@ export class WebFaceEngine {
       verdict,
       summary,
       traits,
-      hasPoseWarning: hasStrongTurn(first) || hasStrongTurn(second),
+      hasPoseWarning,
+      hasPoseDiffWarning,
+      poseDiffYaw: Math.round(poseDiffYaw),
+      qualityHints,
       metrics,
     };
   }
@@ -969,6 +983,9 @@ function extractFeatures(canvas, box, pts, pose, arcOutput) {
   // 6. Eye-aligned 64x64 grayscale HOG descriptor (4x4 x 8 = 128 floats)
   const appearanceDescriptor = computeAlignedGradientDescriptor(canvas, eyeMid, interOcular, rollRad);
 
+  // 7. Lightweight face quality assessment (blur, exposure, face resolution)
+  const quality = assessFaceQuality(canvas, box);
+
   return {
     faceShapeVector,
     eyesBrowsVector,
@@ -982,7 +999,98 @@ function extractFeatures(canvas, box, pts, pose, arcOutput) {
     arcFaceEmbedding: arcOutput?.embedding ?? null,
     arcFaceInferenceMs: arcOutput?.inferenceMs ?? null,
     arcFaceUsedFivePoint: arcOutput?.usedFivePointAlignment ?? false,
+    arcFaceTtaUsed: arcOutput?.ttaUsed ?? false,
+    quality,
   };
+}
+
+export function computeQualityMetricsFromRgba(rgba, size, boxWidth, boxHeight) {
+  const pixelCount = size * size;
+  const gray = new Float32Array(pixelCount);
+  let sumLuma = 0;
+  let darkPixels = 0;
+  let brightPixels = 0;
+
+  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+    const l = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+    gray[p] = l;
+    sumLuma += l;
+    if (l < 40) darkPixels++;
+    else if (l > 235) brightPixels++;
+  }
+
+  const meanLuma = sumLuma / Math.max(1, pixelCount);
+  const darkRatio = darkPixels / Math.max(1, pixelCount);
+  const brightRatio = brightPixels / Math.max(1, pixelCount);
+
+  // Laplacian variance on interior pixels measures sharpness / focus blur
+  let lapSum = 0;
+  let lapSqSum = 0;
+  let lapCount = 0;
+  for (let y = 1; y < size - 1; y++) {
+    const row = y * size;
+    for (let x = 1; x < size - 1; x++) {
+      const idx = row + x;
+      const lap =
+        gray[idx - size] + gray[idx + size] + gray[idx - 1] + gray[idx + 1] - 4 * gray[idx];
+      lapSum += lap;
+      lapSqSum += lap * lap;
+      lapCount++;
+    }
+  }
+  const lapMean = lapCount ? lapSum / lapCount : 0;
+  const blurScore = lapCount ? Math.max(0, lapSqSum / lapCount - lapMean * lapMean) : 0;
+
+  const minSide = Math.min(boxWidth || 0, boxHeight || 0);
+  const issues = [];
+  if (minSide > 0 && minSide < 85) issues.push('LOW_RES');
+  if (meanLuma < 62 || darkRatio > 0.55) issues.push('DARK');
+  else if (meanLuma > 214 || brightRatio > 0.38) issues.push('OVEREXPOSED');
+  if (blurScore < 38) issues.push('BLURRY');
+
+  return {
+    width: Math.round(boxWidth || 0),
+    height: Math.round(boxHeight || 0),
+    meanLuma: Math.round(meanLuma),
+    darkRatio,
+    brightRatio,
+    blurScore: Math.round(blurScore),
+    issues,
+  };
+}
+
+export function assessFaceQuality(sourceCanvas, box) {
+  if (!sourceCanvas || !box || box.width < 1 || box.height < 1) return null;
+  const size = 96;
+  const sx = clamp(Math.floor(box.left), 0, sourceCanvas.width - 1);
+  const sy = clamp(Math.floor(box.top), 0, sourceCanvas.height - 1);
+  const sw = clamp(Math.round(box.width), 1, sourceCanvas.width - sx);
+  const sh = clamp(Math.round(box.height), 1, sourceCanvas.height - sy);
+
+  const patch = document.createElement('canvas');
+  patch.width = size;
+  patch.height = size;
+  const ctx = patch.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, size, size);
+  const rgba = ctx.getImageData(0, 0, size, size).data;
+  return computeQualityMetricsFromRgba(rgba, size, box.width, box.height);
+}
+
+function buildQualityHints(q1, q2, poseInfo) {
+  const hints = [];
+  const hasIssue = (code) =>
+    Boolean(q1?.issues?.includes(code) || q2?.issues?.includes(code));
+
+  if (poseInfo.hasPoseDiffWarning && !poseInfo.hasPoseWarning) {
+    hints.push(`різні ракурси голови (різниця ~${poseInfo.poseDiffYaw}°)`);
+  }
+  if (hasIssue('BLURRY')) hints.push('розмитий кадр');
+  if (hasIssue('DARK')) hints.push('темне освітлення обличчя');
+  if (hasIssue('OVEREXPOSED')) hints.push('занадто яскраве світло / пересвіт');
+  if (hasIssue('LOW_RES')) hints.push('невелика роздільність обличчя');
+
+  return hints.slice(0, 3);
 }
 
 function computeAlignedGradientDescriptor(sourceCanvas, eyeMid, interOcular, rollRad) {

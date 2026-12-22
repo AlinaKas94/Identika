@@ -13,8 +13,9 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=1.5.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.5.1';
+} from './engine/imageUtil.js?v=1.6.0';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=1.6.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.6.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -23,7 +24,7 @@ import {
   formatTraitBreakdownText,
   renderHorizontalCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.5.1';
+} from './engine/cardExporter.js?v=1.6.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -95,6 +96,13 @@ let cropDragging = false;
 let cropDragStart = { x: 0, y: 0, offsetX: 0, offsetY: 0 };
 let resetCropGestures = () => {};
 let snackbarTimer = null;
+let swReady = false;
+let overlayMode = 'SPLIT'; // 'SPLIT' | 'BLEND'
+let overlayPercent = 50;
+let overlayFirstCanvas = null;
+let overlaySecondCanvas = null;
+let overlayFirstLabel = 'Особа 1';
+let overlaySecondLabel = 'Особа 2';
 const exportCanvas = document.createElement('canvas');
 
 // Cached DOM elements
@@ -148,6 +156,17 @@ const els = {
   facePickerStrip: document.getElementById('face-picker-strip'),
   facePickerConfirmBtn: document.getElementById('face-picker-confirm-btn'),
   facePickerAddBtn: document.getElementById('face-picker-add-btn'),
+  overlayModal: document.getElementById('overlay-modal'),
+  overlayCloseBtn: document.getElementById('overlay-close-btn'),
+  overlayModeSplit: document.getElementById('overlay-mode-split'),
+  overlayModeBlend: document.getElementById('overlay-mode-blend'),
+  overlayFrame: document.getElementById('overlay-canvas-frame'),
+  overlayCanvas: document.getElementById('overlay-canvas'),
+  overlaySlider: document.getElementById('overlay-slider'),
+  overlayLabelFirst: document.getElementById('overlay-label-first'),
+  overlayLabelSecond: document.getElementById('overlay-label-second'),
+  overlayPercentReadout: document.getElementById('overlay-percent-readout'),
+  overlayHint: document.getElementById('overlay-hint'),
   previewModal: document.getElementById('preview-modal'),
   previewCanvas: document.getElementById('card-preview-canvas'),
   previewCloseBtn: document.getElementById('preview-close-btn'),
@@ -240,6 +259,7 @@ function syncBodyScrollLock() {
   const anyOpen =
     !els.cropModal.classList.contains('hidden') ||
     !els.facePickerModal.classList.contains('hidden') ||
+    !els.overlayModal.classList.contains('hidden') ||
     !els.previewModal.classList.contains('hidden') ||
     !els.aboutModal.classList.contains('hidden');
   document.body.classList.toggle('modal-open', anyOpen);
@@ -389,6 +409,7 @@ function clearAll() {
   state.nextPersonNumber = 1;
   closeCropModal();
   closeFacePickerModal();
+  closeOverlayModal();
   closePreviewModal();
   renderAll();
 }
@@ -648,12 +669,14 @@ function renderScoreBadge(first, second, result) {
   if (!showGauge) return;
 
   if (!result) {
+    els.scoreBadge.disabled = true;
     els.scoreBadgeSpinner.classList.remove('hidden');
     els.scoreBadgeValue.classList.add('hidden');
     els.scoreRingProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE);
     return;
   }
 
+  els.scoreBadge.disabled = false;
   els.scoreBadgeSpinner.classList.add('hidden');
   els.scoreBadgeValue.classList.remove('hidden');
   els.scoreNumber.textContent = String(result.overallPercent);
@@ -744,6 +767,10 @@ function renderDetailsArea(first, second, result) {
     const warningHtml = result.hasPoseWarning
       ? `<div class="warning-banner">${ICONS.info}<span>Одне з фото повернуте вбік — точність може бути нижчою. Найкраще підходить знімок анфас.</span></div>`
       : '';
+    const qualityHintsHtml =
+      Array.isArray(result.qualityHints) && result.qualityHints.length > 0
+        ? `<div class="info-banner" data-testid="photo_quality_banner">${ICONS.info}<span>Умови зйомки: ${escapeHtml(result.qualityHints.join(', '))} — точність може бути дещо нижчою.</span></div>`
+        : '';
     const autoEnhanceHtml =
       first?.usedAutoEnhance || second?.usedAutoEnhance || first?.enhanced || second?.enhanced
         ? `<div class="info-banner" data-testid="auto_enhance_banner">${ICONS.info}<span>Застосовано покращення зображення (згладжування пікселів і контраст), щоб надійніше знайти обличчя — точність на стиснутих фото може бути дещо нижчою.</span></div>`
@@ -777,6 +804,7 @@ function renderDetailsArea(first, second, result) {
           <span class="score-pill">${result.overallPercent}%</span>
         </div>
         ${warningHtml}
+        ${qualityHintsHtml}
         ${autoEnhanceHtml}
         ${divergenceHtml}
         <div class="traits-list">${traitsHtml}</div>
@@ -1386,7 +1414,8 @@ function openAboutModal() {
   } else {
     els.aboutLiveMetrics.classList.add('hidden');
   }
-  els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
+  const offlineNote = swReady ? ' · Офлайн-кеш активний' : '';
+  els.engineStatusBox.textContent = `${faceEngine.getEngineStatusSummary()}${offlineNote}`;
   els.engineRetryBtn.classList.toggle('hidden', !faceEngine.arcFace.initFailed);
   els.aboutModal.classList.remove('hidden');
   syncBodyScrollLock();
@@ -1395,6 +1424,128 @@ function openAboutModal() {
 function closeAboutModal() {
   els.aboutModal.classList.add('hidden');
   syncBodyScrollLock();
+}
+
+/* Face Overlay Comparison Modal ("Шторка" / "Прозорість") */
+function openOverlayModal() {
+  const first = getActiveFirst();
+  const second = getActiveSecond();
+  const result = getActiveResult();
+  if (!first || !second || !result) return;
+
+  const faceA = first.detectedFaces?.[first.selectedFaceIndex];
+  const faceB = second.detectedFaces?.[second.selectedFaceIndex];
+  if (!first.sourceCanvas || !second.sourceCanvas) return;
+
+  overlayFirstLabel = first.label || 'Особа 1';
+  overlaySecondLabel = second.label || 'Особа 2';
+  overlayFirstCanvas = renderAlignedOverlayPortrait(
+    first.sourceCanvas,
+    faceA?.box,
+    faceA?.fiveLandmarks,
+    480,
+    600
+  );
+  overlaySecondCanvas = renderAlignedOverlayPortrait(
+    second.sourceCanvas,
+    faceB?.box,
+    faceB?.fiveLandmarks,
+    480,
+    600
+  );
+  overlayPercent = 50;
+  els.overlaySlider.value = '50';
+  els.overlayLabelFirst.textContent = overlayFirstLabel;
+  els.overlayLabelSecond.textContent = overlaySecondLabel;
+  syncOverlayModeUI();
+  renderOverlayCanvas();
+  els.overlayModal.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeOverlayModal() {
+  overlayFirstCanvas = null;
+  overlaySecondCanvas = null;
+  els.overlayModal.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function syncOverlayModeUI() {
+  const isSplit = overlayMode === 'SPLIT';
+  els.overlayModeSplit.classList.toggle('active', isSplit);
+  els.overlayModeSplit.setAttribute('aria-selected', String(isSplit));
+  els.overlayModeBlend.classList.toggle('active', !isSplit);
+  els.overlayModeBlend.setAttribute('aria-selected', String(!isSplit));
+  els.overlayFrame.classList.toggle('mode-blend', !isSplit);
+  els.overlayPercentReadout.textContent = `${Math.round(overlayPercent)}%`;
+  els.overlayHint.textContent = isSplit
+    ? 'Рухайте шторку прямо по фото або повзунком, щоб порівняти вирівняні обличчя.'
+    : 'Повзунок плавно змінює прозорість між двома вирівняними обличчями.';
+}
+
+function renderOverlayCanvas() {
+  if (!overlayFirstCanvas || !overlaySecondCanvas) return;
+  const canvas = els.overlayCanvas;
+  const w = canvas.width;
+  const h = canvas.height;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  const ratio = clamp(overlayPercent / 100, 0, 1);
+
+  if (overlayMode === 'BLEND') {
+    ctx.globalAlpha = 1;
+    ctx.drawImage(overlayFirstCanvas, 0, 0, w, h);
+    ctx.globalAlpha = ratio;
+    ctx.drawImage(overlaySecondCanvas, 0, 0, w, h);
+    ctx.globalAlpha = 1;
+  } else {
+    const splitX = Math.round(w * ratio);
+    // Left side: Person 1
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, splitX, h);
+    ctx.clip();
+    ctx.drawImage(overlayFirstCanvas, 0, 0, w, h);
+    ctx.restore();
+
+    // Right side: Person 2
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(splitX, 0, w - splitX, h);
+    ctx.clip();
+    ctx.drawImage(overlaySecondCanvas, 0, 0, w, h);
+    ctx.restore();
+
+    // Crisp vertical divider & handle
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fillRect(splitX - 1.5, 0, 3, h);
+
+    const handleY = h * 0.5;
+    ctx.beginPath();
+    ctx.arc(splitX, handleY, 18, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = 8;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Tiny chevron arrows inside handle
+    ctx.strokeStyle = '#1e2436';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(splitX - 5, handleY - 5);
+    ctx.lineTo(splitX - 9, handleY);
+    ctx.lineTo(splitX - 5, handleY + 5);
+    ctx.moveTo(splitX + 5, handleY - 5);
+    ctx.lineTo(splitX + 9, handleY);
+    ctx.lineTo(splitX + 5, handleY + 5);
+    ctx.stroke();
+  }
+
+  els.overlayPercentReadout.textContent = `${Math.round(overlayPercent)}%`;
 }
 
 async function retryArcFaceLoad() {
@@ -1479,6 +1630,48 @@ function initEvents() {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (state.themeMode === 'SYSTEM') applyTheme();
   });
+
+  els.scoreBadge.addEventListener('click', openOverlayModal);
+  els.overlayCloseBtn.addEventListener('click', closeOverlayModal);
+  els.overlayModal.addEventListener('click', (e) => {
+    if (e.target === els.overlayModal) closeOverlayModal();
+  });
+  els.overlayModeSplit.addEventListener('click', () => {
+    overlayMode = 'SPLIT';
+    syncOverlayModeUI();
+    renderOverlayCanvas();
+  });
+  els.overlayModeBlend.addEventListener('click', () => {
+    overlayMode = 'BLEND';
+    syncOverlayModeUI();
+    renderOverlayCanvas();
+  });
+  els.overlaySlider.addEventListener('input', () => {
+    overlayPercent = clamp(parseFloat(els.overlaySlider.value) || 0, 0, 100);
+    renderOverlayCanvas();
+  });
+  let overlayDragging = false;
+  const updateOverlayFromPointer = (clientX) => {
+    const rect = els.overlayFrame.getBoundingClientRect();
+    if (!rect.width) return;
+    overlayPercent = clamp(((clientX - rect.left) / rect.width) * 100, 0, 100);
+    els.overlaySlider.value = String(Math.round(overlayPercent));
+    renderOverlayCanvas();
+  };
+  els.overlayFrame.addEventListener('pointerdown', (e) => {
+    overlayDragging = true;
+    els.overlayFrame.setPointerCapture?.(e.pointerId);
+    updateOverlayFromPointer(e.clientX);
+  });
+  els.overlayFrame.addEventListener('pointermove', (e) => {
+    if (!overlayDragging) return;
+    updateOverlayFromPointer(e.clientX);
+  });
+  const endOverlayDrag = () => {
+    overlayDragging = false;
+  };
+  els.overlayFrame.addEventListener('pointerup', endOverlayDrag);
+  els.overlayFrame.addEventListener('pointercancel', endOverlayDrag);
 
   els.btnInfo.addEventListener('click', openAboutModal);
   els.aboutCloseBtn.addEventListener('click', closeAboutModal);
@@ -1839,6 +2032,7 @@ function initEvents() {
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!els.facePickerModal.classList.contains('hidden')) closeFacePickerModal();
+    else if (!els.overlayModal.classList.contains('hidden')) closeOverlayModal();
     else if (!els.cropModal.classList.contains('hidden')) closeCropModal();
     else if (!els.previewModal.classList.contains('hidden')) closePreviewModal();
     else if (!els.aboutModal.classList.contains('hidden')) closeAboutModal();
@@ -1846,6 +2040,7 @@ function initEvents() {
 
   // Mobile swipe-down-to-dismiss on bottom sheet handle & header
   attachSheetSwipeDismiss(els.facePickerModal, closeFacePickerModal);
+  attachSheetSwipeDismiss(els.overlayModal, closeOverlayModal);
   attachSheetSwipeDismiss(els.cropModal, closeCropModal);
   attachSheetSwipeDismiss(els.previewModal, closePreviewModal);
   attachSheetSwipeDismiss(els.aboutModal, closeAboutModal);
@@ -1917,6 +2112,36 @@ function attachSheetSwipeDismiss(backdrop, onClose) {
   });
 }
 
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const isLocal =
+    location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if (location.protocol !== 'https:' && !isLocal) return;
+
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('./sw.js', { scope: './' })
+      .then((reg) => {
+        if (reg.active || reg.installing || reg.waiting) {
+          swReady = Boolean(reg.active || navigator.serviceWorker.controller);
+        }
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'activated') {
+              swReady = true;
+            }
+          });
+        });
+      })
+      .catch((err) => {
+        console.warn('Service Worker registration skipped:', err);
+      });
+  });
+}
+
 applyTheme();
 initEvents();
 renderAll();
+registerServiceWorker();

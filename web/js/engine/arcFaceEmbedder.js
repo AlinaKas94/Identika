@@ -4,6 +4,10 @@
  *   Input  [input.1]: FLOAT32 [1, 3, 112, 112], RGB NCHW normalized (pixel - 127.5) / 127.5
  *   Output [516]:     FLOAT32 [1, 512], L2-normalized embedding
  *
+ * Includes official InsightFace horizontal-flip TTA (averaging raw embeddings of original +
+ * horizontally mirrored aligned face before L2 normalization) for higher stability under uneven
+ * lighting or slight head turns.
+ *
  * Configured with single-threaded WASM so it works on GitHub Pages and Cloudflare Pages
  * without requiring COOP/COEP headers or SharedArrayBuffer.
  */
@@ -89,6 +93,18 @@ export function l2Normalize(rawArray) {
   return embedding;
 }
 
+export function sumAndL2Normalize(embA, embB) {
+  if (!embB) return l2Normalize(embA);
+  const count = Math.min(embA.length, embB.length, EMBEDDING_DIM);
+  const combined = new Float32Array(EMBEDDING_DIM);
+  for (let i = 0; i < count; i++) {
+    const a = Number.isFinite(embA[i]) ? embA[i] : 0;
+    const b = Number.isFinite(embB[i]) ? embB[i] : 0;
+    combined[i] = a + b;
+  }
+  return l2Normalize(combined);
+}
+
 export function packRgbaToNchwFloat(rgbaData, target = new Float32Array(3 * PLANE_SIZE)) {
   const invScale = 1 / 127.5;
   for (let p = 0, i = 0; p < PLANE_SIZE; p++, i += 4) {
@@ -97,6 +113,69 @@ export function packRgbaToNchwFloat(rgbaData, target = new Float32Array(3 * PLAN
     target[PLANE_SIZE * 2 + p] = (rgbaData[i + 2] - 127.5) * invScale; // B
   }
   return target;
+}
+
+export function flipNchwHorizontal(src, dst = new Float32Array(3 * PLANE_SIZE), size = INPUT_SIZE) {
+  const plane = size * size;
+  for (let c = 0; c < 3; c++) {
+    const cOff = c * plane;
+    for (let y = 0; y < size; y++) {
+      const rowOff = cOff + y * size;
+      for (let x = 0; x < size; x++) {
+        dst[rowOff + x] = src[rowOff + (size - 1 - x)];
+      }
+    }
+  }
+  return dst;
+}
+
+/**
+ * Aligns a face onto a larger portrait canvas (default 480x600) using the same
+ * 5-point similarity transform as ArcFace so two faces line up pixel-for-pixel
+ * inside the interactive overlay ("шторка" / "прозорість") comparison modal.
+ */
+export function renderAlignedOverlayPortrait(
+  sourceCanvas,
+  faceBox,
+  fiveLandmarks,
+  outW = 480,
+  outH = 600
+) {
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0f1219';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const eyeScale = (outW * 0.3) / (73.5318 - 38.2946);
+  const dstRef = ARCFACE_REF_POINTS.map((p) => ({
+    x: (p.x - 55.9132) * eyeScale + outW / 2,
+    y: (p.y - 51.5988) * eyeScale + outH * 0.44,
+  }));
+
+  const matrix =
+    fiveLandmarks && fiveLandmarks.length === 5
+      ? estimateSimilarityTransform(fiveLandmarks, dstRef)
+      : null;
+
+  if (matrix) {
+    ctx.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+    ctx.drawImage(sourceCanvas, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  } else if (faceBox) {
+    const cx = faceBox.left + faceBox.width / 2;
+    const cy = faceBox.top + faceBox.height / 2;
+    const side = Math.max(1, faceBox.width, faceBox.height) * 1.45;
+    const scale = outW / side;
+    ctx.setTransform(scale, 0, 0, scale, outW / 2 - cx * scale, outH * 0.5 - cy * scale);
+    ctx.drawImage(sourceCanvas, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  return canvas;
 }
 
 export class ArcFaceEmbedder {
@@ -110,11 +189,13 @@ export class ArcFaceEmbedder {
     this.initPromise = null;
     this.errorReason = null;
     this.modelBytes = null;
+    this.ttaEnabled = true;
     this.patchCanvas = document.createElement('canvas');
     this.patchCanvas.width = INPUT_SIZE;
     this.patchCanvas.height = INPUT_SIZE;
     this.patchCtx = this.patchCanvas.getContext('2d', { willReadFrequently: true });
     this.nchwBuffer = new Float32Array(3 * PLANE_SIZE);
+    this.nchwFlipBuffer = new Float32Array(3 * PLANE_SIZE);
   }
 
   resetForRetry() {
@@ -222,42 +303,18 @@ export class ArcFaceEmbedder {
     return usedFivePoint;
   }
 
-  async computeEmbedding(sourceCanvas, faceBox, fiveLandmarks, onStatus) {
-    const ok = await this.ensureInitialized(onStatus);
-    if (!ok || !this.session || !this.ort) return null;
-
-    onStatus?.('Порівнюємо риси обличчя…');
-    const usedFivePoint = this.alignFace112(sourceCanvas, faceBox, fiveLandmarks);
+  async runSinglePass(nchwData) {
     const { Tensor } = this.ort;
-
     let inputTensor = null;
     let outputs = null;
     try {
-      const t0 = performance.now();
-      inputTensor = new Tensor('float32', new Float32Array(this.nchwBuffer), [
-        1,
-        3,
-        INPUT_SIZE,
-        INPUT_SIZE,
-      ]);
+      inputTensor = new Tensor('float32', new Float32Array(nchwData), [1, 3, INPUT_SIZE, INPUT_SIZE]);
       outputs = await this.session.run({ [this.inputName]: inputTensor });
       const outTensor = outputs[this.outputName] || Object.values(outputs)[0];
       if (!outTensor?.data) {
         throw new Error('Порожній вихід моделі ArcFace');
       }
-
-      const embedding = l2Normalize(outTensor.data);
-      const inferenceMs = Math.max(1, Math.round(performance.now() - t0));
-
-      return {
-        embedding,
-        inferenceMs,
-        usedFivePointAlignment: usedFivePoint,
-      };
-    } catch (err) {
-      console.warn('ArcFace ONNX inference error:', err);
-      this.errorReason = err?.message || String(err);
-      return null;
+      return new Float32Array(outTensor.data);
     } finally {
       try {
         inputTensor?.dispose?.();
@@ -272,11 +329,51 @@ export class ArcFaceEmbedder {
     }
   }
 
+  async computeEmbedding(sourceCanvas, faceBox, fiveLandmarks, onStatus) {
+    const ok = await this.ensureInitialized(onStatus);
+    if (!ok || !this.session || !this.ort) return null;
+
+    onStatus?.('Порівнюємо риси обличчя…');
+    const usedFivePoint = this.alignFace112(sourceCanvas, faceBox, fiveLandmarks);
+
+    try {
+      const t0 = performance.now();
+      const rawOriginal = await this.runSinglePass(this.nchwBuffer);
+
+      let rawFlipped = null;
+      if (this.ttaEnabled) {
+        try {
+          flipNchwHorizontal(this.nchwBuffer, this.nchwFlipBuffer, INPUT_SIZE);
+          rawFlipped = await this.runSinglePass(this.nchwFlipBuffer);
+        } catch (ttaErr) {
+          console.warn('ArcFace TTA flip pass skipped:', ttaErr);
+        }
+      }
+
+      const embedding = rawFlipped
+        ? sumAndL2Normalize(rawOriginal, rawFlipped)
+        : l2Normalize(rawOriginal);
+      const inferenceMs = Math.max(1, Math.round(performance.now() - t0));
+
+      return {
+        embedding,
+        inferenceMs,
+        usedFivePointAlignment: usedFivePoint,
+        ttaUsed: Boolean(rawFlipped),
+      };
+    } catch (err) {
+      console.warn('ArcFace ONNX inference error:', err);
+      this.errorReason = err?.message || String(err);
+      return null;
+    }
+  }
+
   getStatusLabel() {
     if (this.initialized) {
+      const mode = this.ttaEnabled ? 'ONNX FP32 · TTA' : 'ONNX FP32';
       return this.errorReason
-        ? `ArcFace WebFace600K (ONNX FP32) — помилка: ${this.errorReason}`
-        : 'ArcFace WebFace600K (ONNX FP32)';
+        ? `ArcFace WebFace600K (${mode}) — помилка: ${this.errorReason}`
+        : `ArcFace WebFace600K (${mode})`;
     }
     if (this.initFailed) {
       return this.errorReason
