@@ -13,9 +13,9 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=1.8.1';
-import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=1.8.1';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.8.1';
+} from './engine/imageUtil.js?v=1.9.1';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=1.9.1';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.9.1';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -24,7 +24,7 @@ import {
   formatTraitBreakdownText,
   renderComparisonCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.8.1';
+} from './engine/cardExporter.js?v=1.9.1';
 import {
   MAX_HISTORY_ENTRIES,
   blobToCanvas,
@@ -34,7 +34,8 @@ import {
   formatHistoryBytesUk,
   listHistoryEntries,
   saveHistoryEntry,
-} from './engine/historyStore.js?v=1.8.1';
+} from './engine/historyStore.js?v=1.9.1';
+import { initAnalytics, trackEvent } from './engine/analytics.js?v=1.9.1';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -120,6 +121,7 @@ let historySaveTimer = null;
 let historyThumbUrls = [];
 let historyRenderToken = 0;
 let historyRestoreToken = 0;
+const trackedComparisonKeys = new Set();
 const exportCanvas = document.createElement('canvas');
 
 // Cached DOM elements
@@ -521,6 +523,7 @@ async function analyzePerson(person, options = {}) {
         ? 'Не вдалося розкодувати файл HEIC/HEIF у браузері. Перевірте інтернет-зʼєднання (для завантаження декодера) або збережіть фото у JPG/PNG.'
         : 'Перевірте файл зображення або спробуйте ще раз чи замініть фото.';
       person.status = 'DECODE_ERROR';
+      trackEvent('error-decode', 'Decode error');
       state.analyzingStatusText = 'Аналізуємо портрети…';
       renderAll();
       return;
@@ -559,6 +562,7 @@ async function analyzePerson(person, options = {}) {
     const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
     await applyCroppedCanvas(person, sourceCanvas, fallbackRect, { scale: 1, offsetX: 0, offsetY: 0 });
     person.status = 'NO_FACE';
+    trackEvent('error-no-face', 'No face detected');
     state.analyzingStatusText = 'Аналізуємо портрети…';
     renderAll();
     return;
@@ -591,6 +595,7 @@ async function analyzePerson(person, options = {}) {
   if (!analysis.arcFaceAvailable && state.arcFaceAvailable) {
     state.arcFaceAvailable = false;
     state.engineMode = 'GEOMETRY_HOG';
+    trackEvent('error-arcface-fallback', 'ArcFace fallback');
     showSnackbar('ArcFace не вдалося завантажити — тимчасово використовується режим «За рисами». Деталі у «?»');
   } else if (person.detectedFaces.length >= 2) {
     showSnackbar(
@@ -631,7 +636,12 @@ function recomputeAllPairs(forceRecompute) {
       const b = ready[j];
       const key = pairKeyOf(a.id, b.id);
       if (forceRecompute || !state.results.has(key)) {
-        state.results.set(key, faceEngine.compare(key, a.features, b.features, state.engineMode));
+        const res = faceEngine.compare(key, a.features, b.features, state.engineMode);
+        state.results.set(key, res);
+        if (!trackedComparisonKeys.has(key)) {
+          trackedComparisonKeys.add(key);
+          trackEvent('comparison-done', 'Comparison completed');
+        }
       }
     }
   }
@@ -649,6 +659,10 @@ function setEngineMode(mode) {
   }
   if (state.engineMode === mode) return;
   state.engineMode = mode;
+  trackEvent(
+    mode === 'ARCFACE' ? 'engine-switch-arcface' : 'engine-switch-geometry',
+    mode === 'ARCFACE' ? 'Switch to ArcFace' : 'Switch to Geometry'
+  );
   savePref(STORAGE_KEYS.engine, mode);
   recomputeAllPairs(true);
   renderAll();
@@ -967,6 +981,7 @@ function renderDetailsArea(first, second, result) {
       const text = formatTraitBreakdownText(first.label, second.label, result);
       const ok = await copyTextToClipboard(text);
       if (ok) {
+        trackEvent('traits-copy', 'Copy traits text');
         state.copiedTraitsRecently = true;
         showSnackbar('Розбір рис скопійовано в буфер обміну');
         renderDetailsArea(first, second, result);
@@ -1334,6 +1349,7 @@ function openFacePickerModal(personId) {
   if (!person || !person.sourceCanvas || (person.detectedFaces?.length || 0) < 2) return;
   state.facePickerPersonId = personId;
   state.facePickerDraftIndex = person.selectedFaceIndex || 0;
+  trackEvent('feature-face-picker', 'Open face picker');
   renderFacePickerModal();
   els.facePickerModal.classList.remove('hidden');
   syncBodyScrollLock();
@@ -1656,6 +1672,7 @@ function openOverlayModal() {
   syncOverlayModeUI();
   renderOverlayCanvas();
   els.overlayModal.classList.remove('hidden');
+  trackEvent('feature-overlay', 'Open overlay comparison');
   syncBodyScrollLock();
 }
 
@@ -1813,6 +1830,7 @@ function openMatrixModal() {
   if (state.persons.length < 3 || state.historySnapshot) return;
   renderMatrixModal();
   els.matrixModal.classList.remove('hidden');
+  trackEvent('feature-matrix', 'Open similarity matrix');
   syncBodyScrollLock();
 }
 
@@ -1986,6 +2004,7 @@ function revokeHistoryThumbUrls() {
 
 async function openHistoryModal() {
   els.historyModal.classList.remove('hidden');
+  trackEvent('feature-history', 'Open history modal');
   syncBodyScrollLock();
   await renderHistoryModal();
 }
@@ -2232,6 +2251,10 @@ function initEvents() {
     const canvas = await renderCardForExport(false);
     if (!canvas) return;
     const ok = await copyCardImageToClipboard(canvas);
+    if (ok) {
+      const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
+      trackEvent(`card-copy-${suffix}`, `Copy card ${suffix}`);
+    }
     showSnackbar(
       ok
         ? 'Картку порівняння скопійовано в буфер обміну'
@@ -2243,6 +2266,7 @@ function initEvents() {
     if (!canvas) return;
     const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
     const ok = await downloadCardPng(canvas, suffix);
+    if (ok) trackEvent(`card-save-${suffix}`, `Save card ${suffix}`);
     showSnackbar(ok ? 'Картку збережено у форматі PNG' : 'Не вдалося створити картку порівняння');
   });
   els.btnPreviewCard.addEventListener('click', openPreviewModal);
@@ -2280,6 +2304,10 @@ function initEvents() {
     const canvas = await renderCardForExport(true);
     if (!canvas) return;
     const ok = await copyCardImageToClipboard(canvas);
+    if (ok) {
+      const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
+      trackEvent(`card-copy-${suffix}`, `Copy card ${suffix}`);
+    }
     showSnackbar(
       ok
         ? 'Картку порівняння скопійовано в буфер обміну'
@@ -2291,6 +2319,7 @@ function initEvents() {
     if (!canvas) return;
     const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
     const ok = await downloadCardPng(canvas, suffix);
+    if (ok) trackEvent(`card-save-${suffix}`, `Save card ${suffix}`);
     showSnackbar(ok ? 'Картку збережено у форматі PNG' : 'Не вдалося створити картку порівняння');
   });
   els.sheetShareBtn.addEventListener('click', async () => {
@@ -2299,8 +2328,11 @@ function initEvents() {
     if (!canvas || !result) return;
     const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
     const shared = await shareCardImage(canvas, result, suffix);
-    if (!shared) {
+    if (shared) {
+      trackEvent(`card-share-${suffix}`, `Share card ${suffix}`);
+    } else {
       await downloadCardPng(canvas, suffix);
+      trackEvent(`card-save-${suffix}`, `Save card ${suffix}`);
       showSnackbar('Картку завантажено — надішліть файл у потрібний месенджер');
     }
   });
@@ -2699,4 +2731,5 @@ function registerServiceWorker() {
 applyTheme();
 initEvents();
 renderAll();
+initAnalytics();
 registerServiceWorker();

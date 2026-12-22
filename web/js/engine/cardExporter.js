@@ -4,8 +4,8 @@
  * onto Canvas2D and supports clipboard image copy, PNG download, Web Share API, and text copy.
  */
 
-import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.8.1';
-import { TRAIT_LABELS } from './faceEngine.js?v=1.8.1';
+import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.9.1';
+import { TRAIT_LABELS } from './faceEngine.js?v=1.9.1';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;
