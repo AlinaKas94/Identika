@@ -589,6 +589,30 @@ svg {
 }
 
 /* Pair Switcher Strip */
+.pair-switcher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.pair-switcher-head .section-eyebrow {
+  margin-bottom: 0;
+}
+
+.pair-switcher-head .text-btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pair-switcher-head .text-btn-sm svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
 .section-eyebrow {
   font-size: 12px;
   font-weight: 500;
@@ -667,9 +691,36 @@ svg {
   color: var(--primary);
 }
 
+.pair-chip-top {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+}
+
+.pair-top-star {
+  color: var(--primary);
+  font-size: 13px;
+  line-height: 1;
+}
+
 .add-third-wrap {
   display: flex;
   justify-content: center;
+}
+
+.snapshot-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px 6px 14px;
+  border-radius: 12px;
+  background: var(--primary-soft);
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+.snapshot-banner-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 /* Cards */
@@ -1288,8 +1339,17 @@ svg {
 }
 
 /* Preview Sheet */
+.preview-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .chip-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1321,10 +1381,291 @@ svg {
   background: var(--surface-variant);
 }
 
+.card-preview-box.vertical {
+  aspect-ratio: 3 / 4;
+  width: auto;
+  height: min(50dvh, 420px);
+  max-width: 100%;
+  margin: 0 auto;
+}
+
 .card-preview-box canvas {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+/* Similarity Matrix Modal */
+.matrix-top-banner {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.matrix-top-banner strong {
+  font-family: 'Manrope', sans-serif;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.matrix-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 6px;
+  min-width: 280px;
+}
+
+.matrix-head-cell {
+  text-align: center;
+  vertical-align: middle;
+  padding: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.matrix-row-head {
+  text-align: left;
+  padding-right: 6px;
+}
+
+.matrix-person-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 112px;
+}
+
+.matrix-person-tag.col {
+  flex-direction: column;
+  gap: 3px;
+}
+
+.matrix-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--surface-variant);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.matrix-person-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 74px;
+}
+
+.matrix-diag {
+  text-align: center;
+  color: var(--text-secondary);
+  opacity: 0.45;
+  font-size: 14px;
+  user-select: none;
+}
+
+.matrix-cell {
+  width: 100%;
+  min-width: 54px;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-variant);
+  color: var(--text-primary);
+  font-family: 'Manrope', sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+
+.matrix-cell:disabled {
+  cursor: default;
+  color: var(--text-secondary);
+  opacity: 0.65;
+}
+
+.matrix-cell.active {
+  border: 2px solid var(--primary);
+}
+
+.matrix-cell.top {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+.matrix-cell-star {
+  color: var(--primary);
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* History Modal */
+.history-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.history-storage-info {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-btn-danger {
+  color: var(--danger);
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  padding: 28px 16px;
+  border-radius: 16px;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.history-empty svg {
+  width: 30px;
+  height: 30px;
+  fill: currentColor;
+  opacity: 0.55;
+}
+
+.history-empty strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-variant);
+  padding: 4px 4px 4px 6px;
+}
+
+.history-item-open {
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-avatars {
+  position: relative;
+  width: 48px;
+  height: 32px;
+  flex-shrink: 0;
+}
+
+.history-avatar {
+  position: absolute;
+  top: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--surface);
+  border: 2px solid var(--surface-variant);
+}
+
+.history-avatar.second {
+  left: 16px;
+}
+
+.history-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-item-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-score-pill {
+  flex-shrink: 0;
+  min-width: 50px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-family: 'Manrope', sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-delete-btn {
+  flex-shrink: 0;
+  color: var(--text-secondary);
 }
 
 /* About Dialog */

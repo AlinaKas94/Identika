@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=1.6.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.8.1" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -63,6 +63,20 @@
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   d="M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM5 10h6v8H5v-8zm5-6H6L5 5H2v2h12V5h-3z"
+                />
+              </svg>
+            </button>
+            <button
+              id="btn-history"
+              class="icon-btn"
+              type="button"
+              aria-label="Історія порівнянь"
+              title="Історія порівнянь"
+              data-testid="history_button"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"
                 />
               </svg>
             </button>
@@ -137,7 +151,22 @@
 
             <!-- Pair Switcher Strip (3+ photos) -->
             <div id="pair-switcher-section" class="pair-switcher hidden">
-              <div class="section-eyebrow">Пари для порівняння</div>
+              <div class="pair-switcher-head">
+                <div class="section-eyebrow">Пари за схожістю</div>
+                <button
+                  id="btn-open-matrix"
+                  type="button"
+                  class="text-btn-sm hidden"
+                  data-testid="open_matrix_button"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M3 3h8v8H3zm2 2v4h4V5zm8-2h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zm8-2h8v8h-8zm2 2v4h4v-4z"
+                    />
+                  </svg>
+                  <span>Матриця</span>
+                </button>
+              </div>
               <div id="pair-switcher-row" class="pair-switcher-row" role="tablist"></div>
             </div>
 
@@ -153,6 +182,19 @@
                   <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
                 </svg>
                 <span>Додати ще фото</span>
+              </button>
+            </div>
+
+            <!-- Subtle banner shown only while viewing a restored history snapshot -->
+            <div id="snapshot-actions-wrap" class="snapshot-banner hidden" data-testid="history_snapshot_banner">
+              <span id="snapshot-banner-label" class="snapshot-banner-label">Знімок з історії</span>
+              <button
+                id="btn-exit-snapshot"
+                type="button"
+                class="text-btn-sm"
+                data-testid="exit_history_snapshot_button"
+              >
+                Нове порівняння
               </button>
             </div>
           </section>
@@ -198,8 +240,8 @@
             id="btn-preview-card"
             type="button"
             class="circle-action-btn"
-            aria-label="Картка 16:9"
-            title="Картка 16:9"
+            aria-label="Макет картки"
+            title="Макет картки"
             data-testid="preview_card_button"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -534,7 +576,7 @@
       </div>
     </div>
 
-    <!-- Modal / Sheet: 16:9 Horizontal Card Preview -->
+    <!-- Modal / Sheet: Comparison Card Preview (16:9 / 3:4) -->
     <div
       id="preview-modal"
       class="modal-backdrop hidden"
@@ -546,7 +588,7 @@
       <div class="modal-card modal-wide">
         <div class="sheet-handle" aria-hidden="true"></div>
         <div class="modal-header">
-          <h2 id="preview-modal-title" class="modal-title">Горизонтальна картка 16:9</h2>
+          <h2 id="preview-modal-title" class="modal-title">Макет картки</h2>
           <button
             id="preview-close-btn"
             class="icon-btn"
@@ -561,25 +603,49 @@
           </button>
         </div>
         <div class="modal-body">
-          <div class="chip-row">
-            <button
-              id="chip-card-light"
-              type="button"
-              class="filter-chip active"
-              data-testid="card_theme_light_chip"
-            >
-              Світла картка
-            </button>
-            <button
-              id="chip-card-dark"
-              type="button"
-              class="filter-chip"
-              data-testid="card_theme_dark_chip"
-            >
-              Темна картка
-            </button>
+          <div class="preview-controls-row">
+            <div class="chip-row" role="group" aria-label="Формат картки">
+              <button
+                id="chip-format-horizontal"
+                type="button"
+                class="filter-chip active"
+                aria-pressed="true"
+                data-testid="card_format_horizontal_chip"
+              >
+                16:9
+              </button>
+              <button
+                id="chip-format-vertical"
+                type="button"
+                class="filter-chip"
+                aria-pressed="false"
+                data-testid="card_format_vertical_chip"
+              >
+                3:4 Вертикальна
+              </button>
+            </div>
+            <div class="chip-row" role="group" aria-label="Тема картки">
+              <button
+                id="chip-card-light"
+                type="button"
+                class="filter-chip active"
+                aria-pressed="true"
+                data-testid="card_theme_light_chip"
+              >
+                Світла картка
+              </button>
+              <button
+                id="chip-card-dark"
+                type="button"
+                class="filter-chip"
+                aria-pressed="false"
+                data-testid="card_theme_dark_chip"
+              >
+                Темна картка
+              </button>
+            </div>
           </div>
-          <div class="card-preview-box">
+          <div id="card-preview-box" class="card-preview-box">
             <canvas id="card-preview-canvas" width="1600" height="900"></canvas>
           </div>
           <div class="btn-row">
@@ -649,7 +715,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 1.6.0</span>
+              <span class="version-pill">Версія 1.8.1</span>
             </div>
           </div>
           <button
@@ -780,6 +846,95 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=1.6.0"></script>
+    <!-- Modal / Sheet: Similarity Matrix (3+ photos) -->
+    <div
+      id="matrix-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="matrix-modal-title"
+      data-testid="similarity_matrix_modal"
+    >
+      <div class="modal-card modal-wide">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 id="matrix-modal-title" class="modal-title">Матриця схожості</h2>
+          <button
+            id="matrix-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Закрити"
+            data-testid="matrix_dialog_close_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <button
+            id="matrix-top-pair-btn"
+            type="button"
+            class="matrix-top-banner hidden"
+            data-testid="matrix_top_pair_button"
+          ></button>
+          <div id="matrix-table-wrap" class="matrix-table-wrap"></div>
+          <p id="matrix-footnote" class="crop-hint">
+            Натисніть будь-яку клітинку, щоб відкрити пару.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal / Sheet: Local Comparison History (last 5) -->
+    <div
+      id="history-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="history-modal-title"
+      data-testid="history_modal"
+    >
+      <div class="modal-card modal-narrow">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 id="history-modal-title" class="modal-title">Історія порівнянь</h2>
+          <button
+            id="history-close-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Закрити"
+            data-testid="history_dialog_close_button"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="history-meta-bar">
+            <span id="history-storage-info" class="history-storage-info">0 / 5 · 0 КБ</span>
+            <button
+              id="history-clear-btn"
+              type="button"
+              class="text-btn-sm text-btn-danger hidden"
+              data-testid="history_clear_button"
+            >
+              Очистити
+            </button>
+          </div>
+          <div id="history-list" class="history-list"></div>
+          <p class="crop-hint">
+            Зберігаються лише 5 останніх порівнянь локально у вашому браузері (у стисненому JPEG).
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/app.js?v=1.8.1"></script>
   </body>
 </html>

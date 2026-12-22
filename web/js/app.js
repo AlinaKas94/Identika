@@ -13,22 +13,33 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=1.6.0';
-import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=1.6.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.6.0';
+} from './engine/imageUtil.js?v=1.8.1';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=1.8.1';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.8.1';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
   downloadCardPng,
   ensureCardFontsLoaded,
   formatTraitBreakdownText,
-  renderHorizontalCard,
+  renderComparisonCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.6.0';
+} from './engine/cardExporter.js?v=1.8.1';
+import {
+  MAX_HISTORY_ENTRIES,
+  blobToCanvas,
+  clearHistoryEntries,
+  computeHistoryTotalBytes,
+  deleteHistoryEntry,
+  formatHistoryBytesUk,
+  listHistoryEntries,
+  saveHistoryEntry,
+} from './engine/historyStore.js?v=1.8.1';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
   cardTheme: 'identika.cardThemeMode',
+  cardFormat: 'identika.cardFormatMode',
   engine: 'identika.engineMode',
 };
 
@@ -75,6 +86,7 @@ const state = {
   arcFaceAvailable: true,
   themeMode: loadPref(STORAGE_KEYS.theme, 'SYSTEM'),
   cardThemeMode: loadPref(STORAGE_KEYS.cardTheme, 'LIGHT'),
+  cardFormatMode: loadPref(STORAGE_KEYS.cardFormat, 'HORIZONTAL') === 'VERTICAL' ? 'VERTICAL' : 'HORIZONTAL',
   editingPersonId: null,
   replaceTargetId: null,
   facePickerPersonId: null,
@@ -84,6 +96,7 @@ const state = {
   copiedTraitsRecently: false,
   copiedTraitsTimer: null,
   analyzingStatusText: 'Аналізуємо портрети…',
+  historySnapshot: null, // { id, timestamp, first, second, result }
 };
 
 // Crop editor scratch state
@@ -103,11 +116,16 @@ let overlayFirstCanvas = null;
 let overlaySecondCanvas = null;
 let overlayFirstLabel = 'Особа 1';
 let overlaySecondLabel = 'Особа 2';
+let historySaveTimer = null;
+let historyThumbUrls = [];
+let historyRenderToken = 0;
+let historyRestoreToken = 0;
 const exportCanvas = document.createElement('canvas');
 
 // Cached DOM elements
 const els = {
   btnClearAll: document.getElementById('btn-clear-all'),
+  btnHistory: document.getElementById('btn-history'),
   btnThemeToggle: document.getElementById('btn-theme-toggle'),
   themeIconSlot: document.getElementById('theme-icon-slot'),
   btnInfo: document.getElementById('btn-info'),
@@ -122,8 +140,12 @@ const els = {
   engineToggleDesktop: document.getElementById('engine-toggle-desktop'),
   pairSwitcherSection: document.getElementById('pair-switcher-section'),
   pairSwitcherRow: document.getElementById('pair-switcher-row'),
+  btnOpenMatrix: document.getElementById('btn-open-matrix'),
   addThirdWrap: document.getElementById('add-third-wrap'),
   btnAddThird: document.getElementById('btn-add-third'),
+  snapshotActionsWrap: document.getElementById('snapshot-actions-wrap'),
+  snapshotBannerLabel: document.getElementById('snapshot-banner-label'),
+  btnExitSnapshot: document.getElementById('btn-exit-snapshot'),
   detailsArea: document.getElementById('details-area'),
   exportBar: document.getElementById('export-bar'),
   btnCopyCard: document.getElementById('btn-copy-card'),
@@ -168,8 +190,12 @@ const els = {
   overlayPercentReadout: document.getElementById('overlay-percent-readout'),
   overlayHint: document.getElementById('overlay-hint'),
   previewModal: document.getElementById('preview-modal'),
+  previewModalTitle: document.getElementById('preview-modal-title'),
+  previewBox: document.getElementById('card-preview-box'),
   previewCanvas: document.getElementById('card-preview-canvas'),
   previewCloseBtn: document.getElementById('preview-close-btn'),
+  chipFormatHorizontal: document.getElementById('chip-format-horizontal'),
+  chipFormatVertical: document.getElementById('chip-format-vertical'),
   chipCardLight: document.getElementById('chip-card-light'),
   chipCardDark: document.getElementById('chip-card-dark'),
   sheetCopyBtn: document.getElementById('sheet-copy-btn'),
@@ -181,6 +207,16 @@ const els = {
   aboutLiveMetrics: document.getElementById('about-live-metrics'),
   engineStatusBox: document.getElementById('engine-status-box'),
   engineRetryBtn: document.getElementById('engine-retry-btn'),
+  matrixModal: document.getElementById('matrix-modal'),
+  matrixCloseBtn: document.getElementById('matrix-close-btn'),
+  matrixTopPairBtn: document.getElementById('matrix-top-pair-btn'),
+  matrixTableWrap: document.getElementById('matrix-table-wrap'),
+  matrixFootnote: document.getElementById('matrix-footnote'),
+  historyModal: document.getElementById('history-modal'),
+  historyCloseBtn: document.getElementById('history-close-btn'),
+  historyStorageInfo: document.getElementById('history-storage-info'),
+  historyClearBtn: document.getElementById('history-clear-btn'),
+  historyList: document.getElementById('history-list'),
 };
 
 function loadPref(key, fallback) {
@@ -204,6 +240,7 @@ function pairKeyOf(a, b) {
 }
 
 function getActiveFirst() {
+  if (state.historySnapshot) return state.historySnapshot.first;
   if (state.activePair) {
     const [idA] = state.activePair.split('::');
     const found = state.persons.find((p) => p.id === idA);
@@ -213,6 +250,7 @@ function getActiveFirst() {
 }
 
 function getActiveSecond() {
+  if (state.historySnapshot) return state.historySnapshot.second;
   if (state.activePair) {
     const [, idB] = state.activePair.split('::');
     const found = state.persons.find((p) => p.id === idB);
@@ -222,6 +260,7 @@ function getActiveSecond() {
 }
 
 function getActiveResult() {
+  if (state.historySnapshot) return state.historySnapshot.result;
   const a = getActiveFirst();
   const b = getActiveSecond();
   if (!a || !b) return null;
@@ -261,6 +300,8 @@ function syncBodyScrollLock() {
     !els.facePickerModal.classList.contains('hidden') ||
     !els.overlayModal.classList.contains('hidden') ||
     !els.previewModal.classList.contains('hidden') ||
+    !els.matrixModal.classList.contains('hidden') ||
+    !els.historyModal.classList.contains('hidden') ||
     !els.aboutModal.classList.contains('hidden');
   document.body.classList.toggle('modal-open', anyOpen);
 }
@@ -306,6 +347,8 @@ function addFiles(fileList) {
   const files = Array.from(fileList || []).filter((f) => isSupportedImageFile(f));
   if (!files.length) return;
 
+  historyRestoreToken++;
+  if (state.historySnapshot) clearHistorySnapshot();
   const newEntries = files.map((file) => ({
     id: makeId(),
     file,
@@ -401,7 +444,18 @@ function removePerson(personId) {
   renderAll();
 }
 
+function clearHistorySnapshot() {
+  if (!state.historySnapshot) return;
+  const { first, second } = state.historySnapshot;
+  if (first?.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(first.croppedUrl);
+  if (second?.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(second.croppedUrl);
+  state.historySnapshot = null;
+}
+
 function clearAll() {
+  historyRestoreToken++;
+  clearTimeout(historySaveTimer);
+  clearHistorySnapshot();
   for (const p of state.persons) {
     if (p.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(p.croppedUrl);
   }
@@ -413,6 +467,7 @@ function clearAll() {
   closeFacePickerModal();
   closeOverlayModal();
   closePreviewModal();
+  closeMatrixModal();
   renderAll();
 }
 
@@ -553,6 +608,7 @@ async function analyzePerson(person, options = {}) {
   if (!els.previewModal.classList.contains('hidden')) {
     refreshPreviewCanvas();
   }
+  scheduleHistorySave();
 }
 
 async function applyCroppedCanvas(person, sourceCanvas, baseRect, adjustment) {
@@ -579,9 +635,14 @@ function recomputeAllPairs(forceRecompute) {
       }
     }
   }
+  scheduleHistorySave();
 }
 
 function setEngineMode(mode) {
+  if (state.historySnapshot) {
+    showSnackbar('Для зміни методу завантажте оригінали фото.');
+    return;
+  }
   if (mode === 'ARCFACE' && !state.arcFaceAvailable) {
     showSnackbar('Модель ArcFace недоступна — використовується порівняння за рисами.');
     return;
@@ -594,10 +655,12 @@ function setEngineMode(mode) {
   if (!els.previewModal.classList.contains('hidden')) {
     refreshPreviewCanvas();
   }
+  scheduleHistorySave();
 }
 
 function renderAll() {
-  els.btnClearAll.classList.toggle('hidden', state.persons.length === 0);
+  const isSnapshot = Boolean(state.historySnapshot);
+  els.btnClearAll.classList.toggle('hidden', state.persons.length === 0 && !isSnapshot);
 
   const first = getActiveFirst();
   const second = getActiveSecond();
@@ -609,9 +672,19 @@ function renderAll() {
   renderEngineToggle(els.engineToggleMobile);
   renderEngineToggle(els.engineToggleDesktop);
   renderPairSwitcher();
+  renderSnapshotBanner();
   renderDetailsArea(first, second, result);
 
   els.exportBar.classList.toggle('hidden', !result);
+}
+
+function renderSnapshotBanner() {
+  const snap = state.historySnapshot;
+  els.snapshotActionsWrap.classList.toggle('hidden', !snap);
+  if (!snap) return;
+  els.snapshotBannerLabel.textContent = `Знімок з історії · ${formatHistoryDateUk(snap.timestamp)}`;
+  els.btnExitSnapshot.textContent =
+    state.persons.length > 0 ? 'До поточного' : 'Нове порівняння';
 }
 
 function renderSlot(container, person, placeholderLabel) {
@@ -636,11 +709,12 @@ function renderSlot(container, person, placeholderLabel) {
   } else if (person.status === 'NO_FACE' || person.status === 'DECODE_ERROR') {
     const label = person.status === 'NO_FACE' ? 'Обличчя не знайдено' : 'Помилка файлу';
     overlay = `<div class="slot-status-pill">${ICONS.error}<span>${label}</span></div>`;
-  } else if (person.status === 'READY') {
+  } else if (person.status === 'READY' && !person.isHistorySnapshot) {
     overlay = `<span class="slot-crop-chip" title="Підправити кадр">${ICONS.tune}</span>`;
   }
 
-  const multiFaceCount = person.status === 'READY' ? (person.detectedFaces?.length || 0) : 0;
+  const multiFaceCount =
+    person.status === 'READY' && !person.isHistorySnapshot ? (person.detectedFaces?.length || 0) : 0;
   const facesChip =
     multiFaceCount >= 2
       ? `<button type="button" class="slot-faces-chip" data-action="pick-face" aria-label="Вибрати обличчя: знайдено ${formatFacesCount(multiFaceCount)}" data-testid="slot_faces_chip">${ICONS.group}<span>${formatFacesCount(multiFaceCount)}</span></button>`
@@ -650,9 +724,13 @@ function renderSlot(container, person, placeholderLabel) {
     ? `<img src="${person.croppedUrl}" alt="Портрет: ${escapeHtml(person.label)}" />`
     : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">${ICONS.person}</div>`;
 
+  const actionLabel = person.isHistorySnapshot
+    ? `Портрет з історії: ${escapeHtml(person.label)}`
+    : `Налаштувати портрет: ${escapeHtml(person.label)}`;
+
   container.innerHTML = `
     <div class="slot-media-wrap">
-      <button type="button" class="slot-filled-btn" aria-label="Налаштувати портрет: ${escapeHtml(person.label)}">
+      <button type="button" class="slot-filled-btn" aria-label="${actionLabel}">
         ${media}
         ${overlay}
       </button>
@@ -660,7 +738,13 @@ function renderSlot(container, person, placeholderLabel) {
     </div>
     <div class="slot-label">${escapeHtml(person.label)}</div>
   `;
-  container.querySelector('.slot-filled-btn').addEventListener('click', () => openCropModal(person.id));
+  container.querySelector('.slot-filled-btn').addEventListener('click', () => {
+    if (person.isHistorySnapshot) {
+      showSnackbar('Це знімок з історії — натисніть «Нове порівняння» для кадрування.');
+      return;
+    }
+    openCropModal(person.id);
+  });
   container.querySelector('[data-action="pick-face"]')?.addEventListener('click', (e) => {
     e.stopPropagation();
     openFacePickerModal(person.id);
@@ -686,10 +770,13 @@ function renderScoreBadge(first, second, result) {
   }
 
   els.scoreBadge.disabled = false;
-  els.scoreBadge.setAttribute(
-    'aria-label',
-    `Схожість ${result.overallPercent}% — натисніть, щоб порівняти накладкою`
-  );
+  const badgeAria = state.historySnapshot
+    ? `Схожість ${result.overallPercent}% (знімок з історії)`
+    : `Схожість ${result.overallPercent}% — натисніть, щоб порівняти накладкою`;
+  els.scoreBadge.setAttribute('aria-label', badgeAria);
+  els.scoreBadge.title = state.historySnapshot
+    ? 'Накладка доступна для живого порівняння з оригіналами фото'
+    : 'Натисніть, щоб порівняти накладкою';
   els.scoreBadgeSpinner.classList.add('hidden');
   els.scoreBadgeValue.classList.remove('hidden');
   els.scoreNumber.textContent = String(result.overallPercent);
@@ -700,16 +787,21 @@ function renderScoreBadge(first, second, result) {
 }
 
 function renderEngineToggle(mount) {
-  const arcActive = state.engineMode === 'ARCFACE';
+  const activeMode = state.historySnapshot
+    ? state.historySnapshot.result?.engineMode || state.engineMode
+    : state.engineMode;
+  const arcActive = activeMode === 'ARCFACE';
+  const lockArc = Boolean(state.historySnapshot) || !state.arcFaceAvailable;
+  const lockGeo = Boolean(state.historySnapshot);
   mount.innerHTML = `
     <div class="engine-toggle" role="radiogroup" aria-label="Метод порівняння">
       <button type="button" class="engine-opt ${arcActive ? 'active' : ''}" data-mode="ARCFACE"
-        ${state.arcFaceAvailable ? '' : 'disabled'} data-testid="engine_toggle_arcface">
+        ${lockArc && !arcActive ? 'disabled' : ''} data-testid="engine_toggle_arcface">
         ${ICONS.hub}
         <span>ArcFace</span>
       </button>
       <button type="button" class="engine-opt ${!arcActive ? 'active' : ''}" data-mode="GEOMETRY_HOG"
-        data-testid="engine_toggle_hog">
+        ${lockGeo && arcActive ? 'disabled' : ''} data-testid="engine_toggle_hog">
         ${ICONS.arch}
         <span>За рисами</span>
       </button>
@@ -720,32 +812,63 @@ function renderEngineToggle(mount) {
   });
 }
 
-function renderPairSwitcher() {
+function buildSortedPairs() {
   const count = state.persons.length;
-  els.addThirdWrap.classList.toggle('hidden', count !== 2);
-  els.pairSwitcherSection.classList.toggle('hidden', count < 3);
-  if (count < 3) return;
-
-  const chips = [];
+  const pairs = [];
   for (let i = 0; i < count; i++) {
     for (let j = i + 1; j < count; j++) {
       const a = state.persons[i];
       const b = state.persons[j];
       const key = pairKeyOf(a.id, b.id);
-      const isSelected = state.activePair === key;
       const score = state.results.get(key)?.overallPercent;
-      chips.push(`
-        <button type="button" class="pair-chip ${isSelected ? 'active' : ''}" data-pair="${key}" role="tab" aria-selected="${isSelected}">
-          <span class="pair-avatars">
-            ${a.thumbUrl ? `<img class="mini-avatar" src="${a.thumbUrl}" alt="" />` : '<span class="mini-avatar"></span>'}
-            ${b.thumbUrl ? `<img class="mini-avatar second" src="${b.thumbUrl}" alt="" />` : '<span class="mini-avatar second"></span>'}
-          </span>
-          <span>${i + 1}–${j + 1}</span>
-          ${typeof score === 'number' ? `<span class="pair-score">· ${score}%</span>` : ''}
-        </button>
-      `);
+      pairs.push({
+        i,
+        j,
+        a,
+        b,
+        key,
+        score: typeof score === 'number' ? score : null,
+      });
     }
   }
+  pairs.sort((p1, p2) => {
+    if (p1.score === null && p2.score === null) return p1.i - p2.i || p1.j - p2.j;
+    if (p1.score === null) return 1;
+    if (p2.score === null) return -1;
+    return p2.score - p1.score || p1.i - p2.i || p1.j - p2.j;
+  });
+  return pairs;
+}
+
+function renderPairSwitcher() {
+  const isSnapshot = Boolean(state.historySnapshot);
+  const count = state.persons.length;
+  els.addThirdWrap.classList.toggle('hidden', isSnapshot || count !== 2);
+  els.pairSwitcherSection.classList.toggle('hidden', isSnapshot || count < 3);
+  if (isSnapshot || count < 3) return;
+
+  const pairs = buildSortedPairs();
+  const scoredPairs = pairs.filter((p) => p.score !== null);
+  const topScore = scoredPairs.length >= 2 ? scoredPairs[0].score : null;
+  els.btnOpenMatrix.classList.toggle('hidden', scoredPairs.length < 2);
+
+  const chips = pairs.map(({ i, j, a, b, key, score }) => {
+    const isSelected = state.activePair === key;
+    const isTop = topScore !== null && score === topScore;
+    const titleText = `${a.label} і ${b.label}${score !== null ? ` · ${score}%` : ''}`;
+    return `
+      <button type="button" class="pair-chip ${isSelected ? 'active' : ''} ${isTop ? 'pair-chip-top' : ''}" data-pair="${key}" role="tab" aria-selected="${isSelected}" title="${escapeHtml(titleText)}" aria-label="${escapeHtml(titleText)}">
+        <span class="pair-avatars">
+          ${a.thumbUrl ? `<img class="mini-avatar" src="${a.thumbUrl}" alt="" />` : '<span class="mini-avatar"></span>'}
+          ${b.thumbUrl ? `<img class="mini-avatar second" src="${b.thumbUrl}" alt="" />` : '<span class="mini-avatar second"></span>'}
+        </span>
+        ${isTop ? '<span class="pair-top-star" aria-hidden="true">★</span>' : ''}
+        <span>${i + 1}–${j + 1}</span>
+        ${score !== null ? `<span class="pair-score">· ${score}%</span>` : ''}
+      </button>
+    `;
+  });
+
   chips.push(`
     <button type="button" class="pair-chip pair-chip-add" id="btn-pair-add-more">
       ${ICONS.add}
@@ -758,6 +881,7 @@ function renderPairSwitcher() {
     btn.addEventListener('click', () => {
       state.activePair = btn.dataset.pair;
       renderAll();
+      scheduleHistorySave();
     });
   });
   document.getElementById('btn-pair-add-more')?.addEventListener('click', openMultiPicker);
@@ -1201,6 +1325,7 @@ async function saveCropModal() {
   if (!els.previewModal.classList.contains('hidden')) {
     refreshPreviewCanvas();
   }
+  scheduleHistorySave();
 }
 
 /* Multi-Face Picker Modal */
@@ -1371,10 +1496,10 @@ async function addFaceAsSeparatePerson(sourcePerson, faceIndex) {
   });
 }
 
-/* 16:9 Card Preview Modal */
+/* Comparison Card Preview Modal (16:9 / 3:4) */
 function openPreviewModal() {
   if (!getActiveResult()) return;
-  syncCardThemeChips();
+  syncCardPreviewControls();
   refreshPreviewCanvas();
   els.previewModal.classList.remove('hidden');
   syncBodyScrollLock();
@@ -1385,9 +1510,27 @@ function closePreviewModal() {
   syncBodyScrollLock();
 }
 
-function syncCardThemeChips() {
-  els.chipCardLight.classList.toggle('active', state.cardThemeMode === 'LIGHT');
-  els.chipCardDark.classList.toggle('active', state.cardThemeMode === 'DARK');
+function syncCardPreviewControls() {
+  const isVertical = state.cardFormatMode === 'VERTICAL';
+  els.chipFormatHorizontal.classList.toggle('active', !isVertical);
+  els.chipFormatHorizontal.setAttribute('aria-pressed', String(!isVertical));
+  els.chipFormatVertical.classList.toggle('active', isVertical);
+  els.chipFormatVertical.setAttribute('aria-pressed', String(isVertical));
+
+  const isLight = state.cardThemeMode === 'LIGHT';
+  els.chipCardLight.classList.toggle('active', isLight);
+  els.chipCardLight.setAttribute('aria-pressed', String(isLight));
+  els.chipCardDark.classList.toggle('active', !isLight);
+  els.chipCardDark.setAttribute('aria-pressed', String(!isLight));
+
+  if (els.previewModalTitle) {
+    els.previewModalTitle.textContent = isVertical
+      ? 'Вертикальна картка 3:4'
+      : 'Горизонтальна картка 16:9';
+  }
+  if (els.previewBox) {
+    els.previewBox.classList.toggle('vertical', isVertical);
+  }
 }
 
 async function refreshPreviewCanvas() {
@@ -1396,7 +1539,14 @@ async function refreshPreviewCanvas() {
   const result = getActiveResult();
   if (!first || !second || !result) return;
   await ensureCardFontsLoaded();
-  renderHorizontalCard(els.previewCanvas, first, second, result, state.cardThemeMode);
+  renderComparisonCard(
+    els.previewCanvas,
+    first,
+    second,
+    result,
+    state.cardThemeMode,
+    state.cardFormatMode
+  );
 }
 
 async function renderCardForExport(usePreviewTheme) {
@@ -1410,7 +1560,14 @@ async function renderCardForExport(usePreviewTheme) {
     : effectiveDarkTheme()
       ? 'DARK'
       : 'LIGHT';
-  return renderHorizontalCard(exportCanvas, first, second, result, theme);
+  return renderComparisonCard(
+    exportCanvas,
+    first,
+    second,
+    result,
+    theme,
+    state.cardFormatMode
+  );
 }
 
 /* About Modal */
@@ -1463,6 +1620,10 @@ function closeAboutModal() {
 
 /* Face Overlay Comparison Modal ("Шторка" / "Прозорість") */
 function openOverlayModal() {
+  if (state.historySnapshot) {
+    showSnackbar('Накладка доступна для живого порівняння з оригіналами фото.');
+    return;
+  }
   const first = getActiveFirst();
   const second = getActiveSecond();
   const result = getActiveResult();
@@ -1647,9 +1808,324 @@ function escapeHtml(str) {
   });
 }
 
+/* Similarity Matrix Modal (3+ photos) */
+function openMatrixModal() {
+  if (state.persons.length < 3 || state.historySnapshot) return;
+  renderMatrixModal();
+  els.matrixModal.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+function closeMatrixModal() {
+  els.matrixModal.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+function renderMatrixModal() {
+  const persons = state.persons;
+  const pairs = buildSortedPairs();
+  const scoredPairs = pairs.filter((p) => p.score !== null);
+  const topPair = scoredPairs.length >= 2 ? scoredPairs[0] : null;
+
+  if (topPair) {
+    const topCount = scoredPairs.filter((p) => p.score === topPair.score).length;
+    const labelText =
+      topCount > 1
+        ? `★ Найвища схожість (${topCount} пари)`
+        : `★ Найближча пара: ${escapeHtml(topPair.a.label)} і ${escapeHtml(topPair.b.label)}`;
+    els.matrixTopPairBtn.classList.remove('hidden');
+    els.matrixTopPairBtn.innerHTML = `<span>${labelText}</span><strong>${topPair.score}%</strong>`;
+    els.matrixTopPairBtn.onclick = () => {
+      state.activePair = topPair.key;
+      closeMatrixModal();
+      renderAll();
+      scheduleHistorySave();
+    };
+  } else {
+    els.matrixTopPairBtn.classList.add('hidden');
+    els.matrixTopPairBtn.onclick = null;
+  }
+
+  const colHeaders = persons
+    .map(
+      (p, idx) => `
+      <th class="matrix-head-cell" scope="col" title="${escapeHtml(p.label)}">
+        <div class="matrix-person-tag col">
+          ${p.thumbUrl ? `<img class="matrix-avatar" src="${p.thumbUrl}" alt="" />` : '<span class="matrix-avatar"></span>'}
+          <span>#${idx + 1}</span>
+        </div>
+      </th>`
+    )
+    .join('');
+
+  const rows = persons
+    .map((rowP, r) => {
+      const cells = persons
+        .map((colP, c) => {
+          if (r === c) return '<td class="matrix-diag" aria-hidden="true">—</td>';
+          const key = pairKeyOf(rowP.id, colP.id);
+          const score = state.results.get(key)?.overallPercent;
+          if (typeof score !== 'number') {
+            return '<td><button type="button" class="matrix-cell" disabled>…</button></td>';
+          }
+          const isActive = state.activePair === key;
+          const isTop = topPair !== null && score === topPair.score;
+          const tint = Math.round(clamp(score, 0, 100) * 0.28);
+          const bgStyle = `background: color-mix(in srgb, var(--primary) ${tint}%, var(--surface-variant));`;
+          const aria = `${rowP.label} і ${colP.label}: ${score}%`;
+          return `<td><button type="button" class="matrix-cell ${isActive ? 'active' : ''} ${isTop ? 'top' : ''}" data-matrix-pair="${key}" style="${bgStyle}" aria-label="${escapeHtml(aria)}" title="${escapeHtml(aria)}">${isTop ? '<span class="matrix-cell-star" aria-hidden="true">★</span>' : ''}${score}%</button></td>`;
+        })
+        .join('');
+
+      return `
+        <tr>
+          <th class="matrix-head-cell matrix-row-head" scope="row" title="${escapeHtml(rowP.label)}">
+            <div class="matrix-person-tag">
+              ${rowP.thumbUrl ? `<img class="matrix-avatar" src="${rowP.thumbUrl}" alt="" />` : '<span class="matrix-avatar"></span>'}
+              <span class="matrix-person-name">#${r + 1} ${escapeHtml(rowP.label)}</span>
+            </div>
+          </th>
+          ${cells}
+        </tr>`;
+    })
+    .join('');
+
+  els.matrixTableWrap.innerHTML = `
+    <table class="matrix-table" aria-label="Таблиця схожості між усіма фото">
+      <thead>
+        <tr>
+          <th aria-hidden="true"></th>
+          ${colHeaders}
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+
+  els.matrixTableWrap.querySelectorAll('[data-matrix-pair]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activePair = btn.dataset.matrixPair;
+      closeMatrixModal();
+      renderAll();
+      scheduleHistorySave();
+    });
+  });
+
+  const engineLabel = state.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+  els.matrixFootnote.textContent = `Режим: ${engineLabel}. Натисніть будь-яку клітинку, щоб відкрити пару.`;
+}
+
+/* Local Comparison History (IndexedDB, last 5 entries) */
+function personHistorySignature(person) {
+  const f = person?.file;
+  const faceIdx = person?.selectedFaceIndex || 0;
+  if (f) return `${f.name}:${f.size}:${f.lastModified}:f${faceIdx}`;
+  return String(person?.id || 'unknown');
+}
+
+function makeHistoryEntryId(first, second, engineMode) {
+  const sigA = personHistorySignature(first);
+  const sigB = personHistorySignature(second);
+  const pairSig = sigA <= sigB ? `${sigA}__${sigB}` : `${sigB}__${sigA}`;
+  return `${pairSig}__${engineMode}`;
+}
+
+function scheduleHistorySave() {
+  if (state.historySnapshot) return;
+  clearTimeout(historySaveTimer);
+  historySaveTimer = setTimeout(() => {
+    const first = getActiveFirst();
+    const second = getActiveSecond();
+    const result = getActiveResult();
+    if (
+      state.historySnapshot ||
+      !first ||
+      !second ||
+      !result ||
+      first.status !== 'READY' ||
+      second.status !== 'READY' ||
+      !first.croppedCanvas ||
+      !second.croppedCanvas
+    ) {
+      return;
+    }
+    const id = makeHistoryEntryId(first, second, result.engineMode);
+    saveHistoryEntry({
+      id,
+      firstLabel: first.label,
+      secondLabel: second.label,
+      firstCanvas: first.croppedCanvas,
+      secondCanvas: second.croppedCanvas,
+      firstEnhanced: Boolean(first.usedAutoEnhance || first.enhanced),
+      secondEnhanced: Boolean(second.usedAutoEnhance || second.enhanced),
+      result,
+    }).catch(() => {});
+  }, 700);
+}
+
+function formatHistoryDateUk(timestamp) {
+  if (!timestamp) return '';
+  try {
+    return new Date(timestamp).toLocaleString('uk-UA', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function revokeHistoryThumbUrls() {
+  for (const url of historyThumbUrls) {
+    URL.revokeObjectURL(url);
+  }
+  historyThumbUrls = [];
+}
+
+async function openHistoryModal() {
+  els.historyModal.classList.remove('hidden');
+  syncBodyScrollLock();
+  await renderHistoryModal();
+}
+
+function closeHistoryModal() {
+  historyRenderToken++;
+  els.historyModal.classList.add('hidden');
+  revokeHistoryThumbUrls();
+  syncBodyScrollLock();
+}
+
+async function renderHistoryModal() {
+  const token = ++historyRenderToken;
+  const entries = await listHistoryEntries();
+  if (token !== historyRenderToken || els.historyModal.classList.contains('hidden')) return;
+
+  revokeHistoryThumbUrls();
+  const totalBytes = computeHistoryTotalBytes(entries);
+  els.historyStorageInfo.textContent = `${entries.length} / ${MAX_HISTORY_ENTRIES} · ${formatHistoryBytesUk(totalBytes)}`;
+  els.historyClearBtn.classList.toggle('hidden', entries.length === 0);
+
+  if (!entries.length) {
+    els.historyList.innerHTML = `
+      <div class="history-empty">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z" />
+        </svg>
+        <strong>Історія порожня</strong>
+        <span>Готові порівняння зʼявляться тут автоматично.</span>
+      </div>
+    `;
+    return;
+  }
+
+  const itemsHtml = entries
+    .map((entry) => {
+      const urlA = entry.firstBlob ? URL.createObjectURL(entry.firstBlob) : '';
+      const urlB = entry.secondBlob ? URL.createObjectURL(entry.secondBlob) : '';
+      if (urlA) historyThumbUrls.push(urlA);
+      if (urlB) historyThumbUrls.push(urlB);
+      const engineName = entry.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+      const dateStr = formatHistoryDateUk(entry.timestamp);
+      const pct = entry.result?.overallPercent ?? 0;
+      const title = `${entry.firstLabel || 'Особа 1'} і ${entry.secondLabel || 'Особа 2'}`;
+      return `
+        <div class="history-item" data-testid="history_item">
+          <button type="button" class="history-item-open" data-history-open="${escapeHtml(entry.id)}">
+            <span class="history-avatars">
+              ${urlA ? `<img class="history-avatar" src="${urlA}" alt="" />` : '<span class="history-avatar"></span>'}
+              ${urlB ? `<img class="history-avatar second" src="${urlB}" alt="" />` : '<span class="history-avatar second"></span>'}
+            </span>
+            <span class="history-item-text">
+              <span class="history-item-title">${escapeHtml(title)}</span>
+              <span class="history-item-meta">${escapeHtml(dateStr)} · ${engineName}</span>
+            </span>
+            <span class="history-score-pill">${pct}%</span>
+          </button>
+          <button type="button" class="icon-btn history-delete-btn" data-history-delete="${escapeHtml(entry.id)}" aria-label="Видалити запис">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+            </svg>
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+
+  els.historyList.innerHTML = itemsHtml;
+
+  els.historyList.querySelectorAll('[data-history-open]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = entries.find((e) => e.id === btn.dataset.historyOpen);
+      if (target) restoreHistorySnapshot(target);
+    });
+  });
+
+  els.historyList.querySelectorAll('[data-history-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await deleteHistoryEntry(btn.dataset.historyDelete);
+      await renderHistoryModal();
+    });
+  });
+}
+
+async function restoreHistorySnapshot(entry) {
+  const token = ++historyRestoreToken;
+  try {
+    const [firstCanvas, secondCanvas] = await Promise.all([
+      blobToCanvas(entry.firstBlob),
+      blobToCanvas(entry.secondBlob),
+    ]);
+    if (token !== historyRestoreToken) return;
+
+    const firstUrl = URL.createObjectURL(entry.firstBlob);
+    const secondUrl = URL.createObjectURL(entry.secondBlob);
+
+    clearTimeout(historySaveTimer);
+    clearHistorySnapshot();
+    state.historySnapshot = {
+      id: entry.id,
+      timestamp: entry.timestamp,
+      first: {
+        id: `hist_a_${entry.id}`,
+        label: entry.firstLabel || 'Особа 1',
+        status: 'READY',
+        croppedCanvas: firstCanvas,
+        croppedUrl: firstUrl,
+        usedAutoEnhance: Boolean(entry.firstEnhanced),
+        isHistorySnapshot: true,
+      },
+      second: {
+        id: `hist_b_${entry.id}`,
+        label: entry.secondLabel || 'Особа 2',
+        status: 'READY',
+        croppedCanvas: secondCanvas,
+        croppedUrl: secondUrl,
+        usedAutoEnhance: Boolean(entry.secondEnhanced),
+        isHistorySnapshot: true,
+      },
+      result: entry.result,
+    };
+
+    closeHistoryModal();
+    closeOverlayModal();
+    closeCropModal();
+    closePreviewModal();
+    closeMatrixModal();
+    renderAll();
+    showSnackbar('Відкрито порівняння з історії');
+  } catch (err) {
+    if (token !== historyRestoreToken) return;
+    console.warn('Failed to restore history entry:', err);
+    showSnackbar('Не вдалося відкрити запис з історії');
+  }
+}
+
 /* Wire Events */
 function initEvents() {
   els.btnClearAll.addEventListener('click', clearAll);
+  els.btnHistory.addEventListener('click', openHistoryModal);
   els.btnThemeToggle.addEventListener('click', () => {
     state.themeMode =
       state.themeMode === 'SYSTEM'
@@ -1723,6 +2199,25 @@ function initEvents() {
   });
 
   els.btnAddThird.addEventListener('click', openMultiPicker);
+  els.btnOpenMatrix.addEventListener('click', openMatrixModal);
+  els.btnExitSnapshot.addEventListener('click', () => {
+    historyRestoreToken++;
+    clearHistorySnapshot();
+    renderAll();
+  });
+  els.matrixCloseBtn.addEventListener('click', closeMatrixModal);
+  els.matrixModal.addEventListener('click', (e) => {
+    if (e.target === els.matrixModal) closeMatrixModal();
+  });
+  els.historyCloseBtn.addEventListener('click', closeHistoryModal);
+  els.historyModal.addEventListener('click', (e) => {
+    if (e.target === els.historyModal) closeHistoryModal();
+  });
+  els.historyClearBtn.addEventListener('click', async () => {
+    await clearHistoryEntries();
+    await renderHistoryModal();
+    showSnackbar('Історію порівнянь очищено');
+  });
   els.inputMulti.addEventListener('change', () => addFiles(els.inputMulti.files));
   els.inputReplace.addEventListener('change', () => {
     const file = els.inputReplace.files?.[0];
@@ -1746,7 +2241,8 @@ function initEvents() {
   els.btnSaveCard.addEventListener('click', async () => {
     const canvas = await renderCardForExport(false);
     if (!canvas) return;
-    const ok = await downloadCardPng(canvas);
+    const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
+    const ok = await downloadCardPng(canvas, suffix);
     showSnackbar(ok ? 'Картку збережено у форматі PNG' : 'Не вдалося створити картку порівняння');
   });
   els.btnPreviewCard.addEventListener('click', openPreviewModal);
@@ -1756,16 +2252,28 @@ function initEvents() {
   els.previewModal.addEventListener('click', (e) => {
     if (e.target === els.previewModal) closePreviewModal();
   });
+  els.chipFormatHorizontal.addEventListener('click', () => {
+    state.cardFormatMode = 'HORIZONTAL';
+    savePref(STORAGE_KEYS.cardFormat, 'HORIZONTAL');
+    syncCardPreviewControls();
+    refreshPreviewCanvas();
+  });
+  els.chipFormatVertical.addEventListener('click', () => {
+    state.cardFormatMode = 'VERTICAL';
+    savePref(STORAGE_KEYS.cardFormat, 'VERTICAL');
+    syncCardPreviewControls();
+    refreshPreviewCanvas();
+  });
   els.chipCardLight.addEventListener('click', () => {
     state.cardThemeMode = 'LIGHT';
     savePref(STORAGE_KEYS.cardTheme, 'LIGHT');
-    syncCardThemeChips();
+    syncCardPreviewControls();
     refreshPreviewCanvas();
   });
   els.chipCardDark.addEventListener('click', () => {
     state.cardThemeMode = 'DARK';
     savePref(STORAGE_KEYS.cardTheme, 'DARK');
-    syncCardThemeChips();
+    syncCardPreviewControls();
     refreshPreviewCanvas();
   });
   els.sheetCopyBtn.addEventListener('click', async () => {
@@ -1781,16 +2289,18 @@ function initEvents() {
   els.sheetSaveBtn.addEventListener('click', async () => {
     const canvas = await renderCardForExport(true);
     if (!canvas) return;
-    const ok = await downloadCardPng(canvas);
+    const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
+    const ok = await downloadCardPng(canvas, suffix);
     showSnackbar(ok ? 'Картку збережено у форматі PNG' : 'Не вдалося створити картку порівняння');
   });
   els.sheetShareBtn.addEventListener('click', async () => {
     const result = getActiveResult();
     const canvas = await renderCardForExport(true);
     if (!canvas || !result) return;
-    const shared = await shareCardImage(canvas, result);
+    const suffix = state.cardFormatMode === 'VERTICAL' ? '3x4' : '16x9';
+    const shared = await shareCardImage(canvas, result, suffix);
     if (!shared) {
-      await downloadCardPng(canvas);
+      await downloadCardPng(canvas, suffix);
       showSnackbar('Картку завантажено — надішліть файл у потрібний месенджер');
     }
   });
@@ -2076,6 +2586,8 @@ function initEvents() {
     else if (!els.overlayModal.classList.contains('hidden')) closeOverlayModal();
     else if (!els.cropModal.classList.contains('hidden')) closeCropModal();
     else if (!els.previewModal.classList.contains('hidden')) closePreviewModal();
+    else if (!els.matrixModal.classList.contains('hidden')) closeMatrixModal();
+    else if (!els.historyModal.classList.contains('hidden')) closeHistoryModal();
     else if (!els.aboutModal.classList.contains('hidden')) closeAboutModal();
   });
 
@@ -2084,6 +2596,8 @@ function initEvents() {
   attachSheetSwipeDismiss(els.overlayModal, closeOverlayModal);
   attachSheetSwipeDismiss(els.cropModal, closeCropModal);
   attachSheetSwipeDismiss(els.previewModal, closePreviewModal);
+  attachSheetSwipeDismiss(els.matrixModal, closeMatrixModal);
+  attachSheetSwipeDismiss(els.historyModal, closeHistoryModal);
   attachSheetSwipeDismiss(els.aboutModal, closeAboutModal);
 }
 
