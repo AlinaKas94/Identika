@@ -12,7 +12,7 @@
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <meta
       name="description"
-      content="Identika — локальне порівняння портретів прямо у браузері. Аналіз рис обличчя через ArcFace та геометрію без завантаження фото на сервер."
+      content="Identika — локальне порівняння портретів прямо у браузері. Аналіз рис обличчя через EdgeFace-S та геометрію без завантаження фото на сервер."
     />
     <title>Identika — Порівняння портретів</title>
     <link rel="icon" type="image/jpeg" href="./assets/identika_emblem.jpg" />
@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=1.9.1" />
+    <link rel="stylesheet" href="./styles.css?v=2.0.0" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -608,8 +608,8 @@
               <button
                 id="chip-format-horizontal"
                 type="button"
-                class="filter-chip active"
-                aria-pressed="true"
+                class="filter-chip"
+                aria-pressed="false"
                 data-testid="card_format_horizontal_chip"
               >
                 16:9
@@ -617,8 +617,8 @@
               <button
                 id="chip-format-vertical"
                 type="button"
-                class="filter-chip"
-                aria-pressed="false"
+                class="filter-chip active"
+                aria-pressed="true"
                 data-testid="card_format_vertical_chip"
               >
                 3:4 Вертикальна
@@ -645,8 +645,8 @@
               </button>
             </div>
           </div>
-          <div id="card-preview-box" class="card-preview-box">
-            <canvas id="card-preview-canvas" width="1600" height="900"></canvas>
+          <div id="card-preview-box" class="card-preview-box vertical">
+            <canvas id="card-preview-canvas" width="1080" height="1440"></canvas>
           </div>
           <div class="btn-row">
             <button
@@ -715,7 +715,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 1.9.1</span>
+              <span class="version-pill">Версія 2.0.0</span>
             </div>
           </div>
           <button
@@ -761,9 +761,11 @@
               <span>Два способи порівняння</span>
             </div>
             <p>
-              • <strong>ArcFace</strong> — нейромережа MobileFaceNet WebFace600K (512-d, FP32,
-              ONNX Runtime Web) із подвійним проходом (оригінал + дзеркало, TTA), яка точніше
-              розділяє схожих людей і впізнає обличчя за різного світла чи легкого повороту голови.<br />
+              • <strong>EdgeFace-S</strong> — компактна гібридна нейромережа (Idiap Research
+              Institute, WebFace, 512-d, FP32, ONNX Runtime Web, ліцензія ваг
+              <strong>CC BY-NC-SA 4.0</strong> для некомерційного/навчального використання) із
+              подвійним проходом (оригінал + дзеркало, TTA). Точніше розділяє схожих людей і
+              краще працює за різного світла чи віку.<br />
               • <strong>За рисами</strong> — геометричний алгоритм за 478 точками MediaPipe та
               128-d дескриптором градієнтів (HOG), що працює миттєво й без нейромережі.
             </p>
@@ -787,11 +789,11 @@
               • 35–57% — помірна схожість: окремі спільні риси або близький типаж, але є помітні
               відмінності.<br />
               • до 34% — невисока схожість: найімовірніше, це різні люди.<br /><br />
-              Важливо: у режимі <strong>ArcFace</strong> головний відсоток рахує нейромережа, а 5
+              Важливо: у режимі <strong>EdgeFace-S</strong> головний відсоток рахує нейромережа, а 5
               шкал зон нижче завжди показують окремо геометрію пропорцій — у різних людей вони
               можуть бути вищими за підсумковий результат. Сирий індекс <strong>Cosine</strong>
-              поточної пари показується вгорі цього вікна (для ArcFace WebFace600K: зазвичай
-              &lt; 0.35 — різні люди, 0.40–0.55 — межова зона / родичі, &gt; 0.55 — одна людина).
+              поточної пари показується вгорі цього вікна (для EdgeFace-S: зазвичай &lt; 0.35 —
+              різні люди, 0.40–0.55 — межова зона / родичі, &gt; 0.55 — одна людина).
             </p>
           </div>
 
@@ -831,7 +833,7 @@
             class="btn btn-outlined btn-block hidden"
             data-testid="arcface_retry_button"
           >
-            Спробувати завантажити ArcFace ще раз
+            Спробувати завантажити EdgeFace-S ще раз
           </button>
 
           <button
@@ -935,6 +937,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=1.9.1"></script>
+    <script type="module" src="./js/app.js?v=2.0.0"></script>
   </body>
 </html>

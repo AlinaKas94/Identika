@@ -7,10 +7,13 @@
 - `index.html`, `styles.css` — адаптивний інтерфейс у світлій, темній і системній темах зі шрифтами **Manrope** та **Inter**, порівняння накладкою (**«Шторка» / «Прозорість»**) по кліку на кружечок із `%`.
 - `sw.js` — Service Worker з окремим кешем оболонки застосунку та постійним кешем моделей/WASM для швидкого запуску й офлайн-роботи.
 - `js/engine/faceEngine.js` — виявлення облич (**MediaPipe FaceLandmarker + Full-Range BlazeFace** із фільтром хибних спрацьовувань), 478 контурних точок, геометрія 5 зон, 128-d HOG-дескриптор і перевірка якості/ракурсу фото.
-- `js/engine/arcFaceEmbedder.js` — запуск моделі **ArcFace MobileFaceNet WebFace600K (512-d, FP32)** через **ONNX Runtime Web** із подвійним проходом (**TTA**: оригінал + дзеркало) та однопотоковим WASM без потреби у `SharedArrayBuffer` / COOP/COEP заголовках.
+- `js/engine/arcFaceEmbedder.js` — запуск моделі **EdgeFace-S (`edgeface_s_gamma_05.onnx`, 512-d, FP32)** через **ONNX Runtime Web** із подвійним проходом (**TTA**: оригінал + дзеркало) та однопотоковим WASM без потреби у `SharedArrayBuffer` / COOP/COEP заголовках.
 - `js/engine/cardExporter.js` — генерація горизонтальної (`1600×900`, 16:9) та вертикальної (`1080×1440`, 3:4) карток порівняння, копіювання PNG у буфер обміну, завантаження та Web Share API.
 - `js/engine/historyStore.js` — локальна історія останніх 5 порівнянь у `IndexedDB` (~250–350 КБ у стисненому JPEG, без відправки на сервер).
-- `assets/` — шрифти, емблема та модель `w600k_mbf.onnx` (13.6 МБ).
+- `assets/` — шрифти, емблема та модель `edgeface_s_gamma_05.onnx` (14.1 МБ).
+
+### Атрибуція та ліцензія моделі
+Використовуються попередньо навчені ваги **EdgeFace-S** ([Idiap Research Institute / EdgeFace](https://github.com/otroshi/edgeface), ONNX-експорт [yakhyo/edgeface-onnx](https://github.com/yakhyo/edgeface-onnx)), які поширюються за некомерційною ліцензією **CC BY-NC-SA 4.0** (дозволено для навчальних і дослідницьких цілей за умови вказівки авторства).
 
 ## Деплой
 

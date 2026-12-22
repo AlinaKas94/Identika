@@ -2,11 +2,11 @@
  * Browser port of OfflineFaceEngine.kt
  * Combines:
  * 1. MediaPipe FaceLandmarker (478 facial landmarks + transformation matrix for pose)
- * 2. Bundled ONNX ArcFace MobileFaceNet (w600k_mbf, WebFace600K, 512-d FP32)
+ * 2. Bundled ONNX EdgeFace-S (edgeface_s_gamma_05, Idiap, 512-d FP32)
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.9.1';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=2.0.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
@@ -15,7 +15,7 @@ import {
   cropRegionCanvas,
   renderCroppedPortrait,
   rotateCanvas,
-} from './imageUtil.js?v=1.9.1';
+} from './imageUtil.js?v=2.0.0';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -63,7 +63,7 @@ const TRAIT_GENITIVE = {
 };
 
 /**
- * Stricter cosine-to-percent calibration tuned for InsightFace w600k_mbf (WebFace600K):
+ * Stricter cosine-to-percent calibration tuned for WebFace-trained 512-d embeddings (EdgeFace-S):
  * - Imposters (different people): typically <= 0.25 (5–20%); similar-looking strangers 0.28–0.38 (24–37%)
  * - Borderline / relatives: 0.40–0.55 (40–70%)
  * - Same person: 0.55–0.72+ (70–90%), clear frontal pairs 0.72–0.92+ (90–99%)
@@ -505,7 +505,7 @@ export class WebFaceEngine {
             fivePointAligned: false,
             ttaUsed: false,
             alternateModePercent: arcOverallPct,
-            alternateModeLabel: arcOverallPct !== null ? 'ArcFace' : null,
+            alternateModeLabel: arcOverallPct !== null ? 'EdgeFace-S' : null,
           };
 
     const traits = [
@@ -563,7 +563,7 @@ export class WebFaceEngine {
         summary = 'Помірна схожість: є окремі спільні риси або близький типаж, але є помітні відмінності.';
       } else {
         summary = hasEngineDivergence
-          ? 'За оцінкою ArcFace, обличчя помітно відрізняються — найімовірніше, це різні люди (навіть за схожих загальних пропорцій).'
+          ? 'За оцінкою EdgeFace-S, обличчя помітно відрізняються — найімовірніше, це різні люди (навіть за схожих загальних пропорцій).'
           : 'Риси обличчя помітно відрізняються — найімовірніше, це різні люди.';
       }
     } else if (topZonesText) {

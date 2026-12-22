@@ -1,12 +1,13 @@
 /**
- * ArcFace embedder running in the browser via ONNX Runtime Web (WASM).
- * Uses the bundled official InsightFace WebFace600K MobileFaceNet model (w600k_mbf.onnx, FP32):
- *   Input  [input.1]: FLOAT32 [1, 3, 112, 112], RGB NCHW normalized (pixel - 127.5) / 127.5
- *   Output [516]:     FLOAT32 [1, 512], L2-normalized embedding
+ * Neural face embedder running in the browser via ONNX Runtime Web (WASM).
+ * Uses EdgeFace-S (edgeface_s_gamma_05.onnx, Idiap Research Institute, FP32, ~14.1 MB):
+ *   Input  [input]:     FLOAT32 [batch_size, 3, 112, 112], RGB NCHW normalized (pixel - 127.5) / 127.5
+ *   Output [embedding]: FLOAT32 [batch_size, 512], L2-normalized embedding
  *
- * Includes official InsightFace horizontal-flip TTA (averaging raw embeddings of original +
- * horizontally mirrored aligned face before L2 normalization) for higher stability under uneven
- * lighting or slight head turns.
+ * Pretrained weights follow EdgeFace's non-commercial CC BY-NC-SA 4.0 terms (educational/research use).
+ *
+ * Includes horizontal-flip TTA (averaging raw embeddings of original + horizontally mirrored
+ * aligned face before L2 normalization) for higher stability under uneven lighting or slight head turns.
  *
  * Configured with single-threaded WASM so it works on GitHub Pages and Cloudflare Pages
  * without requiring COOP/COEP headers or SharedArrayBuffer.
@@ -14,7 +15,7 @@
 
 export const INPUT_SIZE = 112;
 export const EMBEDDING_DIM = 512;
-const MODEL_URL = './assets/w600k_mbf.onnx';
+const MODEL_URL = './assets/edgeface_s_gamma_05.onnx';
 
 const ORT_CDN_ESM = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.mjs';
 const ORT_WASM_DIR = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
@@ -182,8 +183,8 @@ export class ArcFaceEmbedder {
   constructor() {
     this.ort = null;
     this.session = null;
-    this.inputName = 'input.1';
-    this.outputName = '516';
+    this.inputName = 'input';
+    this.outputName = 'embedding';
     this.initialized = false;
     this.initFailed = false;
     this.initPromise = null;
@@ -209,7 +210,7 @@ export class ArcFaceEmbedder {
     const modelUrl = new URL(MODEL_URL, document.baseURI).href;
     const res = await fetch(modelUrl, { cache: 'default' });
     if (!res.ok) {
-      throw new Error(`Модель ArcFace: HTTP ${res.status} (${MODEL_URL})`);
+      throw new Error(`Модель EdgeFace-S: HTTP ${res.status} (${MODEL_URL})`);
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length < 1_000_000) {
@@ -232,7 +233,7 @@ export class ArcFaceEmbedder {
 
     this.initPromise = (async () => {
       try {
-        onStatus?.('Завантажуємо модель ArcFace WebFace600K (~13.6 МБ)…');
+        onStatus?.('Завантажуємо модель EdgeFace-S (~14.1 МБ)…');
         const [ortMod, modelBytes] = await Promise.all([
           this.ort ? Promise.resolve(this.ort) : import(/* @vite-ignore */ ORT_CDN_ESM),
           this.fetchModelBytes(),
@@ -251,13 +252,13 @@ export class ArcFaceEmbedder {
         });
 
         this.session = session;
-        this.inputName = session.inputNames?.[0] || 'input.1';
-        this.outputName = session.outputNames?.[0] || '516';
+        this.inputName = session.inputNames?.[0] || 'input';
+        this.outputName = session.outputNames?.[0] || 'embedding';
         this.initialized = true;
         this.errorReason = null;
         return true;
       } catch (err) {
-        console.warn('ArcFace ONNX unavailable, falling back to geometry/HOG:', err);
+        console.warn('EdgeFace-S ONNX unavailable, falling back to geometry/HOG:', err);
         this.errorReason = err?.message || String(err);
         this.initFailed = true;
         return false;
@@ -312,7 +313,7 @@ export class ArcFaceEmbedder {
       outputs = await this.session.run({ [this.inputName]: inputTensor });
       const outTensor = outputs[this.outputName] || Object.values(outputs)[0];
       if (!outTensor?.data) {
-        throw new Error('Порожній вихід моделі ArcFace');
+        throw new Error('Порожній вихід моделі EdgeFace-S');
       }
       return new Float32Array(outTensor.data);
     } finally {
@@ -346,7 +347,7 @@ export class ArcFaceEmbedder {
           flipNchwHorizontal(this.nchwBuffer, this.nchwFlipBuffer, INPUT_SIZE);
           rawFlipped = await this.runSinglePass(this.nchwFlipBuffer);
         } catch (ttaErr) {
-          console.warn('ArcFace TTA flip pass skipped:', ttaErr);
+          console.warn('EdgeFace-S TTA flip pass skipped:', ttaErr);
         }
       }
 
@@ -362,7 +363,7 @@ export class ArcFaceEmbedder {
         ttaUsed: Boolean(rawFlipped),
       };
     } catch (err) {
-      console.warn('ArcFace ONNX inference error:', err);
+      console.warn('EdgeFace-S ONNX inference error:', err);
       this.errorReason = err?.message || String(err);
       return null;
     }
@@ -372,14 +373,14 @@ export class ArcFaceEmbedder {
     if (this.initialized) {
       const mode = this.ttaEnabled ? 'ONNX FP32 · TTA' : 'ONNX FP32';
       return this.errorReason
-        ? `ArcFace WebFace600K (${mode}) — помилка: ${this.errorReason}`
-        : `ArcFace WebFace600K (${mode})`;
+        ? `EdgeFace-S (${mode}) — помилка: ${this.errorReason}`
+        : `EdgeFace-S (${mode})`;
     }
     if (this.initFailed) {
       return this.errorReason
-        ? `ArcFace недоступний (${this.errorReason}) — активний режим «За рисами»`
-        : 'ArcFace недоступний — активний режим «За рисами»';
+        ? `EdgeFace-S недоступний (${this.errorReason}) — активний режим «За рисами»`
+        : 'EdgeFace-S недоступний — активний режим «За рисами»';
     }
-    return 'ArcFace WebFace600K буде завантажено при першому аналізі';
+    return 'EdgeFace-S буде завантажено при першому аналізі';
   }
 }

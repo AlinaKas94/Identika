@@ -4,8 +4,8 @@
  * onto Canvas2D and supports clipboard image copy, PNG download, Web Share API, and text copy.
  */
 
-import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.9.1';
-import { TRAIT_LABELS } from './faceEngine.js?v=1.9.1';
+import { PORTRAIT_ASPECT } from './imageUtil.js?v=2.0.0';
+import { TRAIT_LABELS } from './faceEngine.js?v=2.0.0';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;
@@ -46,11 +46,11 @@ function getCardPalette(cardTheme) {
   };
 }
 
-export function renderComparisonCard(canvas, first, second, result, cardTheme, format = 'HORIZONTAL') {
-  if (format === 'VERTICAL') {
-    return renderVerticalCard(canvas, first, second, result, cardTheme);
+export function renderComparisonCard(canvas, first, second, result, cardTheme, format = 'VERTICAL') {
+  if (format === 'HORIZONTAL') {
+    return renderHorizontalCard(canvas, first, second, result, cardTheme);
   }
-  return renderHorizontalCard(canvas, first, second, result, cardTheme);
+  return renderVerticalCard(canvas, first, second, result, cardTheme);
 }
 
 export function renderHorizontalCard(canvas, first, second, result, cardTheme) {
@@ -401,7 +401,7 @@ export function renderVerticalCard(canvas, first, second, result, cardTheme) {
   });
 
   // Footer: engine label left, Identika brand right
-  const methodLabel = result.engineMode === 'ARCFACE' ? 'ArcFace · WebFace600K' : 'За рисами · MediaPipe';
+  const methodLabel = result.engineMode === 'ARCFACE' ? 'EdgeFace-S · WebFace' : 'За рисами · MediaPipe';
   ctx.font = '600 18px "Inter", system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillStyle = textSecondary;
@@ -577,7 +577,7 @@ export async function shareCardImage(canvas, result, formatSuffix = '') {
 }
 
 export function formatTraitBreakdownText(firstLabel, secondLabel, result) {
-  const methodLabel = result.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+  const methodLabel = result.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
   const breakdownHeader =
     result.engineMode === 'ARCFACE'
       ? 'Пропорції зон (MediaPipe + HOG):'

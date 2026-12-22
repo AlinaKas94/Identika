@@ -13,9 +13,9 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=1.9.1';
-import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=1.9.1';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.9.1';
+} from './engine/imageUtil.js?v=2.0.0';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.0.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.0.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -24,7 +24,7 @@ import {
   formatTraitBreakdownText,
   renderComparisonCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.9.1';
+} from './engine/cardExporter.js?v=2.0.0';
 import {
   MAX_HISTORY_ENTRIES,
   blobToCanvas,
@@ -34,8 +34,8 @@ import {
   formatHistoryBytesUk,
   listHistoryEntries,
   saveHistoryEntry,
-} from './engine/historyStore.js?v=1.9.1';
-import { initAnalytics, trackEvent } from './engine/analytics.js?v=1.9.1';
+} from './engine/historyStore.js?v=2.0.0';
+import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.0.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -87,7 +87,7 @@ const state = {
   arcFaceAvailable: true,
   themeMode: loadPref(STORAGE_KEYS.theme, 'SYSTEM'),
   cardThemeMode: loadPref(STORAGE_KEYS.cardTheme, 'LIGHT'),
-  cardFormatMode: loadPref(STORAGE_KEYS.cardFormat, 'HORIZONTAL') === 'VERTICAL' ? 'VERTICAL' : 'HORIZONTAL',
+  cardFormatMode: loadPref(STORAGE_KEYS.cardFormat, 'VERTICAL') === 'HORIZONTAL' ? 'HORIZONTAL' : 'VERTICAL',
   editingPersonId: null,
   replaceTargetId: null,
   facePickerPersonId: null,
@@ -595,8 +595,8 @@ async function analyzePerson(person, options = {}) {
   if (!analysis.arcFaceAvailable && state.arcFaceAvailable) {
     state.arcFaceAvailable = false;
     state.engineMode = 'GEOMETRY_HOG';
-    trackEvent('error-arcface-fallback', 'ArcFace fallback');
-    showSnackbar('ArcFace не вдалося завантажити — тимчасово використовується режим «За рисами». Деталі у «?»');
+    trackEvent('error-arcface-fallback', 'EdgeFace-S fallback');
+    showSnackbar('EdgeFace-S не вдалося завантажити — тимчасово використовується режим «За рисами». Деталі у «?»');
   } else if (person.detectedFaces.length >= 2) {
     showSnackbar(
       `Знайдено ${formatFacesCount(person.detectedFaces.length)} — натисніть бейдж на фото, щоб обрати потрібну.`
@@ -654,14 +654,14 @@ function setEngineMode(mode) {
     return;
   }
   if (mode === 'ARCFACE' && !state.arcFaceAvailable) {
-    showSnackbar('Модель ArcFace недоступна — використовується порівняння за рисами.');
+    showSnackbar('Модель EdgeFace-S недоступна — використовується порівняння за рисами.');
     return;
   }
   if (state.engineMode === mode) return;
   state.engineMode = mode;
   trackEvent(
     mode === 'ARCFACE' ? 'engine-switch-arcface' : 'engine-switch-geometry',
-    mode === 'ARCFACE' ? 'Switch to ArcFace' : 'Switch to Geometry'
+    mode === 'ARCFACE' ? 'Switch to EdgeFace-S' : 'Switch to Geometry'
   );
   savePref(STORAGE_KEYS.engine, mode);
   recomputeAllPairs(true);
@@ -812,7 +812,7 @@ function renderEngineToggle(mount) {
       <button type="button" class="engine-opt ${arcActive ? 'active' : ''}" data-mode="ARCFACE"
         ${lockArc && !arcActive ? 'disabled' : ''} data-testid="engine_toggle_arcface">
         ${ICONS.hub}
-        <span>ArcFace</span>
+        <span>EdgeFace-S</span>
       </button>
       <button type="button" class="engine-opt ${!arcActive ? 'active' : ''}" data-mode="GEOMETRY_HOG"
         ${lockGeo && arcActive ? 'disabled' : ''} data-testid="engine_toggle_hog">
@@ -927,7 +927,7 @@ function renderDetailsArea(first, second, result) {
         ? `<div class="info-banner" data-testid="auto_enhance_banner">${ICONS.info}<span>Застосовано покращення зображення (згладжування пікселів і контраст), щоб надійніше знайти обличчя — точність на стиснутих фото може бути дещо нижчою.</span></div>`
         : '';
     const divergenceHtml = result.hasEngineDivergence
-      ? `<div class="info-banner" data-testid="engine_divergence_banner">${ICONS.info}<span>Загальний відсоток рахує нейромережа ArcFace, а шкали нижче показують лише геометрію пропорцій зон — у різних людей вони можуть збігатися вище (середнє: ${result.avgTraitPercent}%).</span></div>`
+      ? `<div class="info-banner" data-testid="engine_divergence_banner">${ICONS.info}<span>Загальний відсоток рахує нейромережа EdgeFace-S, а шкали нижче показують лише геометрію пропорцій зон — у різних людей вони можуть збігатися вище (середнє: ${result.avgTraitPercent}%).</span></div>`
       : '';
     const traitsHtml = result.traits
       .map(
@@ -1590,7 +1590,7 @@ async function renderCardForExport(usePreviewTheme) {
 function openAboutModal() {
   const result = getActiveResult();
   if (result) {
-    const methodLabel = result.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+    const methodLabel = result.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
     const cosineBlock =
       typeof result.metrics?.cosineSimilarity === 'number'
         ? `<div data-testid="about_raw_cosine"><div class="metric-label">Cosine</div><div class="metric-value">${result.metrics.cosineSimilarity.toFixed(3)}</div></div>`
@@ -1766,7 +1766,7 @@ function renderOverlayCanvas() {
 
 async function retryArcFaceLoad() {
   els.engineRetryBtn.disabled = true;
-  els.engineRetryBtn.textContent = 'Завантажуємо ArcFace…';
+  els.engineRetryBtn.textContent = 'Завантажуємо EdgeFace-S…';
   faceEngine.resetArcFaceForRetry();
 
   await enqueueQueuedTask(async () => {
@@ -1793,16 +1793,16 @@ async function retryArcFaceLoad() {
       recomputeAllPairs(true);
       renderAll();
       if (!els.previewModal.classList.contains('hidden')) refreshPreviewCanvas();
-      showSnackbar('ArcFace успішно завантажено!');
+      showSnackbar('EdgeFace-S успішно завантажено!');
       closeAboutModal();
     } else {
       els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
-      showSnackbar('Не вдалося завантажити ArcFace — деталі вказано внизу.');
+      showSnackbar('Не вдалося завантажити EdgeFace-S — деталі вказано внизу.');
     }
   });
 
   els.engineRetryBtn.disabled = false;
-  els.engineRetryBtn.textContent = 'Спробувати завантажити ArcFace ще раз';
+  els.engineRetryBtn.textContent = 'Спробувати завантажити EdgeFace-S ще раз';
   els.engineRetryBtn.classList.toggle('hidden', !faceEngine.arcFace.initFailed);
 }
 
@@ -1929,7 +1929,7 @@ function renderMatrixModal() {
     });
   });
 
-  const engineLabel = state.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+  const engineLabel = state.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
   els.matrixFootnote.textContent = `Режим: ${engineLabel}. Натисніть будь-яку клітинку, щоб відкрити пару.`;
 }
 
@@ -2045,7 +2045,7 @@ async function renderHistoryModal() {
       const urlB = entry.secondBlob ? URL.createObjectURL(entry.secondBlob) : '';
       if (urlA) historyThumbUrls.push(urlA);
       if (urlB) historyThumbUrls.push(urlB);
-      const engineName = entry.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+      const engineName = entry.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
       const dateStr = formatHistoryDateUk(entry.timestamp);
       const pct = entry.result?.overallPercent ?? 0;
       const title = `${entry.firstLabel || 'Особа 1'} і ${entry.secondLabel || 'Особа 2'}`;
