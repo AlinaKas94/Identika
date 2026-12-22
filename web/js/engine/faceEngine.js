@@ -600,6 +600,7 @@ export class WebFaceEngine {
       hasPoseWarning,
       hasPoseDiffWarning,
       poseDiffYaw: Math.round(poseDiffYaw),
+      poseDiffPitch: Math.round(poseDiffPitch),
     });
 
     return {
@@ -1083,7 +1084,11 @@ function buildQualityHints(q1, q2, poseInfo) {
     Boolean(q1?.issues?.includes(code) || q2?.issues?.includes(code));
 
   if (poseInfo.hasPoseDiffWarning && !poseInfo.hasPoseWarning) {
-    hints.push(`різні ракурси голови (різниця ~${poseInfo.poseDiffYaw}°)`);
+    if (poseInfo.poseDiffYaw > 24) {
+      hints.push(`різні ракурси голови (різниця ~${poseInfo.poseDiffYaw}°)`);
+    } else {
+      hints.push(`різний нахил голови (різниця ~${poseInfo.poseDiffPitch}°)`);
+    }
   }
   if (hasIssue('BLURRY')) hints.push('розмитий кадр');
   if (hasIssue('DARK')) hints.push('темне освітлення обличчя');

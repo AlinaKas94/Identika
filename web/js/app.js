@@ -365,6 +365,7 @@ function replacePersonFile(personId, file) {
   }
 
   closeCropModal();
+  closeOverlayModal();
   if (state.facePickerPersonId === personId) closeFacePickerModal();
   renderAll();
   enqueuePersonAnalysis(person);
@@ -382,6 +383,7 @@ function removePerson(personId) {
 
   if (state.persons.length < 2) {
     state.activePair = null;
+    closeOverlayModal();
     closePreviewModal();
   } else if (state.activePair) {
     const [a, b] = state.activePair.split('::');
@@ -414,10 +416,16 @@ function clearAll() {
   renderAll();
 }
 
-function enqueuePersonAnalysis(person) {
-  state.processingQueue = state.processingQueue
-    .then(() => analyzePerson(person))
+function enqueueQueuedTask(task) {
+  const next = state.processingQueue
+    .then(() => task())
     .catch((err) => console.error('Queue error:', err));
+  state.processingQueue = next;
+  return next;
+}
+
+function enqueuePersonAnalysis(person) {
+  return enqueueQueuedTask(() => analyzePerson(person));
 }
 
 function getOrCreateEnhancedSource(person) {
@@ -670,6 +678,7 @@ function renderScoreBadge(first, second, result) {
 
   if (!result) {
     els.scoreBadge.disabled = true;
+    els.scoreBadge.setAttribute('aria-label', 'Йде аналіз схожості');
     els.scoreBadgeSpinner.classList.remove('hidden');
     els.scoreBadgeValue.classList.add('hidden');
     els.scoreRingProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE);
@@ -677,6 +686,10 @@ function renderScoreBadge(first, second, result) {
   }
 
   els.scoreBadge.disabled = false;
+  els.scoreBadge.setAttribute(
+    'aria-label',
+    `Схожість ${result.overallPercent}% — натисніть, щоб порівняти накладкою`
+  );
   els.scoreBadgeSpinner.classList.add('hidden');
   els.scoreBadgeValue.classList.remove('hidden');
   els.scoreNumber.textContent = String(result.overallPercent);
@@ -1078,28 +1091,41 @@ async function applyFaceSelectionToPerson(person, faceIndex, customAdjustment) {
   if (face.features && (face.arcFaceAvailable || !state.arcFaceAvailable)) {
     person.features = face.features;
     person.status = 'READY';
-  } else {
-    person.status = 'ANALYZING';
+    recomputeAllPairs(false);
     renderAll();
+    if (!els.previewModal.classList.contains('hidden')) {
+      refreshPreviewCanvas();
+    }
+    return;
+  }
+
+  person.status = 'ANALYZING';
+  renderAll();
+  enqueueQueuedTask(async () => {
+    if (!state.persons.includes(person)) return;
     try {
       const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face, (msg) => {
         state.analyzingStatusText = msg;
         const statusEl = document.getElementById('analyzing-status-text');
         if (statusEl) statusEl.textContent = msg;
       });
+      if (!state.persons.includes(person)) return;
       person.features = extracted.features;
-      person.status = 'READY';
+      person.status = extracted.features ? 'READY' : 'NO_FACE';
     } catch (err) {
       console.warn('Face switch extraction failed:', err);
-      person.status = 'READY';
+      if (!state.persons.includes(person)) return;
+      person.features = null;
+      person.status = 'NO_FACE';
+      showSnackbar('Не вдалося проаналізувати обране обличчя — спробуйте ще раз.');
     }
-  }
-
-  recomputeAllPairs(false);
-  renderAll();
-  if (!els.previewModal.classList.contains('hidden')) {
-    refreshPreviewCanvas();
-  }
+    state.analyzingStatusText = 'Аналізуємо портрети…';
+    recomputeAllPairs(false);
+    renderAll();
+    if (!els.previewModal.classList.contains('hidden')) {
+      refreshPreviewCanvas();
+    }
+  });
 }
 
 async function saveCropModal() {
@@ -1318,22 +1344,31 @@ async function addFaceAsSeparatePerson(sourcePerson, faceIndex) {
   await applyCroppedCanvas(newEntry, newEntry.sourceCanvas, face.autoCropRectNorm, newEntry.adjustment);
   renderAll();
 
-  try {
-    const extracted = await faceEngine.extractFaceFeatures(newEntry.sourceCanvas, face, (msg) => {
-      state.analyzingStatusText = msg;
-      const statusEl = document.getElementById('analyzing-status-text');
-      if (statusEl) statusEl.textContent = msg;
-    });
-    newEntry.features = extracted.features;
-    newEntry.status = 'READY';
-  } catch (err) {
-    console.warn('Add face extraction failed:', err);
-    newEntry.status = 'READY';
-  }
-
-  recomputeAllPairs(false);
-  renderAll();
-  showSnackbar(`Додано обличчя ${faceIndex + 1} як «${newEntry.label}»`);
+  enqueueQueuedTask(async () => {
+    if (!state.persons.includes(newEntry)) return;
+    try {
+      const extracted = await faceEngine.extractFaceFeatures(newEntry.sourceCanvas, face, (msg) => {
+        state.analyzingStatusText = msg;
+        const statusEl = document.getElementById('analyzing-status-text');
+        if (statusEl) statusEl.textContent = msg;
+      });
+      if (!state.persons.includes(newEntry)) return;
+      newEntry.features = extracted.features;
+      newEntry.status = extracted.features ? 'READY' : 'NO_FACE';
+    } catch (err) {
+      console.warn('Add face extraction failed:', err);
+      if (!state.persons.includes(newEntry)) return;
+      newEntry.features = null;
+      newEntry.status = 'NO_FACE';
+      showSnackbar('Не вдалося проаналізувати додане обличчя.');
+    }
+    state.analyzingStatusText = 'Аналізуємо портрети…';
+    recomputeAllPairs(false);
+    renderAll();
+    if (newEntry.status === 'READY') {
+      showSnackbar(`Додано обличчя ${faceIndex + 1} як «${newEntry.label}»`);
+    }
+  });
 }
 
 /* 16:9 Card Preview Modal */
@@ -1477,7 +1512,8 @@ function syncOverlayModeUI() {
   els.overlayModeBlend.classList.toggle('active', !isSplit);
   els.overlayModeBlend.setAttribute('aria-selected', String(!isSplit));
   els.overlayFrame.classList.toggle('mode-blend', !isSplit);
-  els.overlayPercentReadout.textContent = `${Math.round(overlayPercent)}%`;
+  const pct = Math.round(overlayPercent);
+  els.overlayPercentReadout.textContent = isSplit ? `${pct}%` : `${100 - pct}% / ${pct}%`;
   els.overlayHint.textContent = isSplit
     ? 'Рухайте шторку прямо по фото або повзунком, щоб порівняти вирівняні обличчя.'
     : 'Повзунок плавно змінює прозорість між двома вирівняними обличчями.';
@@ -1521,9 +1557,10 @@ function renderOverlayCanvas() {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     ctx.fillRect(splitX - 1.5, 0, 3, h);
 
+    const handleX = clamp(splitX, 18, w - 18);
     const handleY = h * 0.5;
     ctx.beginPath();
-    ctx.arc(splitX, handleY, 18, 0, Math.PI * 2);
+    ctx.arc(handleX, handleY, 18, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
     ctx.shadowBlur = 8;
@@ -1536,16 +1573,17 @@ function renderOverlayCanvas() {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(splitX - 5, handleY - 5);
-    ctx.lineTo(splitX - 9, handleY);
-    ctx.lineTo(splitX - 5, handleY + 5);
-    ctx.moveTo(splitX + 5, handleY - 5);
-    ctx.lineTo(splitX + 9, handleY);
-    ctx.lineTo(splitX + 5, handleY + 5);
+    ctx.moveTo(handleX - 5, handleY - 5);
+    ctx.lineTo(handleX - 9, handleY);
+    ctx.lineTo(handleX - 5, handleY + 5);
+    ctx.moveTo(handleX + 5, handleY - 5);
+    ctx.lineTo(handleX + 9, handleY);
+    ctx.lineTo(handleX + 5, handleY + 5);
     ctx.stroke();
   }
 
-  els.overlayPercentReadout.textContent = `${Math.round(overlayPercent)}%`;
+  const pct = Math.round(overlayPercent);
+  els.overlayPercentReadout.textContent = overlayMode === 'BLEND' ? `${100 - pct}% / ${pct}%` : `${pct}%`;
 }
 
 async function retryArcFaceLoad() {
@@ -1553,34 +1591,37 @@ async function retryArcFaceLoad() {
   els.engineRetryBtn.textContent = 'Завантажуємо ArcFace…';
   faceEngine.resetArcFaceForRetry();
 
-  const ok = await faceEngine.arcFace.ensureInitialized((msg) => {
-    els.engineStatusBox.textContent = msg;
-  });
+  await enqueueQueuedTask(async () => {
+    const ok = await faceEngine.arcFace.ensureInitialized((msg) => {
+      els.engineStatusBox.textContent = msg;
+    });
 
-  if (ok) {
-    state.arcFaceAvailable = true;
-    state.engineMode = 'ARCFACE';
-    savePref(STORAGE_KEYS.engine, 'ARCFACE');
+    if (ok) {
+      state.arcFaceAvailable = true;
+      state.engineMode = 'ARCFACE';
+      savePref(STORAGE_KEYS.engine, 'ARCFACE');
 
-    for (const person of state.persons) {
-      const face = person.detectedFaces?.[person.selectedFaceIndex];
-      if (person.sourceCanvas && face) {
-        face.features = null;
-        face.arcFaceAvailable = null;
-        const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face);
-        person.features = extracted.features;
+      for (const person of state.persons) {
+        if (!state.persons.includes(person)) continue;
+        const face = person.detectedFaces?.[person.selectedFaceIndex];
+        if (person.sourceCanvas && face) {
+          face.features = null;
+          face.arcFaceAvailable = null;
+          const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face);
+          person.features = extracted.features;
+        }
       }
-    }
 
-    recomputeAllPairs(true);
-    renderAll();
-    if (!els.previewModal.classList.contains('hidden')) refreshPreviewCanvas();
-    showSnackbar('ArcFace успішно завантажено!');
-    closeAboutModal();
-  } else {
-    els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
-    showSnackbar('Не вдалося завантажити ArcFace — деталі вказано внизу.');
-  }
+      recomputeAllPairs(true);
+      renderAll();
+      if (!els.previewModal.classList.contains('hidden')) refreshPreviewCanvas();
+      showSnackbar('ArcFace успішно завантажено!');
+      closeAboutModal();
+    } else {
+      els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
+      showSnackbar('Не вдалося завантажити ArcFace — деталі вказано внизу.');
+    }
+  });
 
   els.engineRetryBtn.disabled = false;
   els.engineRetryBtn.textContent = 'Спробувати завантажити ArcFace ще раз';

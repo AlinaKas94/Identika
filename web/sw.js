@@ -91,7 +91,8 @@ async function networkFirstHtml(request) {
     return (
       (await cache.match(request)) ||
       (await cache.match('./index.html')) ||
-      (await cache.match('./'))
+      (await cache.match('./')) ||
+      new Response('Offline', { status: 503 })
     );
   }
 }
