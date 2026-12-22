@@ -74,12 +74,14 @@ async function decodeHeicBlob(file, onStatus) {
   const { heicTo } = await loadHeicDecoder();
   onStatus?.('Конвертуємо HEIC у браузері…');
 
+  // ImageData produced by libheif has no EXIF metadata; passing imageOrientation: 'from-image'
+  // can throw or behave inconsistently across browsers. Call without options and let the
+  // orientation fallback handle any un-rotated EXIF photos cleanly.
   try {
     if (typeof createImageBitmap === 'function') {
       const bitmap = await heicTo({
         blob: file,
         type: 'bitmap',
-        options: { imageOrientation: 'from-image' },
       });
       if (bitmap && bitmap.width && bitmap.height) return bitmap;
     }
@@ -90,7 +92,7 @@ async function decodeHeicBlob(file, onStatus) {
   const jpegBlob = await heicTo({
     blob: file,
     type: 'image/jpeg',
-    quality: 0.94,
+    quality: 0.95,
   });
   return loadViaImgElement(jpegBlob);
 }
@@ -144,6 +146,9 @@ export async function decodeOrientedImage(file, onStatus) {
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext('2d', { willReadFrequently: false });
+  // Ensure opaque RGB backing so MediaPipe CPU/WASM sees clean pixels even for transparent inputs
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(source, 0, 0, targetW, targetH);
@@ -268,6 +273,76 @@ export function createThumbnailDataUrl(portraitCanvas) {
 
 export function clamp(val, minVal, maxVal) {
   return Math.max(minVal, Math.min(maxVal, val));
+}
+
+/**
+ * Rotates a canvas clockwise by 90, 180, or 270 degrees.
+ */
+export function rotateCanvas(sourceCanvas, degrees) {
+  const deg = ((degrees % 360) + 360) % 360;
+  if (deg === 0) return sourceCanvas;
+
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  const swap = deg === 90 || deg === 270;
+  const out = document.createElement('canvas');
+  out.width = swap ? sh : sw;
+  out.height = swap ? sw : sh;
+  const ctx = out.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(sourceCanvas, -sw / 2, -sh / 2);
+  return out;
+}
+
+/**
+ * Extracts a padded region around a bounding box and optionally upscales small faces
+ * so FaceLandmarker gets optimal resolution even on crowded group photos.
+ * Returns { canvas, mapToSource(nx, ny) }.
+ */
+export function cropRegionCanvas(sourceCanvas, box, padRatio = 0.5, minSideTarget = 384, maxSideLimit = 640) {
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  const baseSide = Math.max(1, box.width, box.height);
+  const pad = baseSide * padRatio;
+
+  const left = clamp(Math.floor(box.left - pad), 0, sw - 1);
+  const top = clamp(Math.floor(box.top - pad), 0, sh - 1);
+  const right = clamp(Math.ceil(box.left + box.width + pad), left + 1, sw);
+  const bottom = clamp(Math.ceil(box.top + box.height + pad), top + 1, sh);
+  const cropW = Math.max(1, right - left);
+  const cropH = Math.max(1, bottom - top);
+
+  const minSide = Math.min(cropW, cropH);
+  const maxSide = Math.max(cropW, cropH);
+  let scale = 1;
+  if (minSide < minSideTarget) {
+    scale = Math.min(minSideTarget / minSide, maxSideLimit / maxSide, 4);
+  } else if (maxSide > maxSideLimit) {
+    scale = maxSideLimit / maxSide;
+  }
+
+  const outW = Math.max(1, Math.round(cropW * scale));
+  const outH = Math.max(1, Math.round(cropH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, left, top, cropW, cropH, 0, 0, outW, outH);
+
+  return {
+    canvas,
+    mapToSource: (nx, ny) => ({
+      x: clamp((left + nx * cropW) / sw, 0, 1),
+      y: clamp((top + ny * cropH) / sh, 0, 1),
+    }),
+  };
 }
 
 /**

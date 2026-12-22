@@ -4,8 +4,8 @@
  * and supports clipboard image copy, PNG download, Web Share API, and text copy.
  */
 
-import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.3.0';
-import { TRAIT_LABELS } from './faceEngine.js?v=1.3.0';
+import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.4.0';
+import { TRAIT_LABELS } from './faceEngine.js?v=1.4.0';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;

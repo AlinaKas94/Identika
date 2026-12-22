@@ -6,19 +6,24 @@
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.3.0';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.4.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
   createDetectionFallbackCanvas,
   createThumbnailDataUrl,
+  cropRegionCanvas,
   renderCroppedPortrait,
-} from './imageUtil.js?v=1.3.0';
+  rotateCanvas,
+} from './imageUtil.js?v=1.4.0';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const FACE_LANDMARKER_MODEL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const FACE_DETECTOR_FULL_RANGE_MODEL =
+  'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_full_range/float16/1/blaze_face_full_range.tflite';
+const MAX_GROUP_FACES = 12;
 
 // Canonical MediaPipe FaceMesh landmark groups matching ML Kit contours
 const IDX = {
@@ -81,8 +86,11 @@ export class WebFaceEngine {
     this.fileset = null;
     this.landmarker = null;
     this.sensitiveLandmarker = null;
+    this.fullRangeDetector = null;
     this.initPromise = null;
     this.sensitiveInitPromise = null;
+    this.detectorInitPromise = null;
+    this.lastDetectorError = null;
     this.arcFace = new ArcFaceEmbedder();
     this.detectorReady = false;
   }
@@ -97,14 +105,16 @@ export class WebFaceEngine {
       this.visionModule = vision;
       const { FilesetResolver, FaceLandmarker } = vision;
       this.fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_DIR);
-      this.landmarker = await createLandmarkerWithFallback(FaceLandmarker, this.fileset, 0.45);
+      this.landmarker = await createLandmarkerWithCpuFirst(FaceLandmarker, this.fileset, 0.38, MAX_GROUP_FACES);
       this.detectorReady = true;
+      this.lastDetectorError = null;
       return this.landmarker;
     })();
 
     try {
       return await this.initPromise;
     } catch (err) {
+      this.lastDetectorError = err?.message || String(err);
       this.initPromise = null;
       throw err;
     }
@@ -117,10 +127,11 @@ export class WebFaceEngine {
 
     this.sensitiveInitPromise = (async () => {
       try {
-        this.sensitiveLandmarker = await createLandmarkerWithFallback(
+        this.sensitiveLandmarker = await createLandmarkerWithCpuFirst(
           this.visionModule.FaceLandmarker,
           this.fileset,
-          0.25
+          0.22,
+          MAX_GROUP_FACES
         );
         return this.sensitiveLandmarker;
       } catch {
@@ -129,6 +140,35 @@ export class WebFaceEngine {
     })();
 
     return this.sensitiveInitPromise;
+  }
+
+  async ensureFullRangeDetector() {
+    if (this.fullRangeDetector) return this.fullRangeDetector;
+    if (this.detectorInitPromise) return this.detectorInitPromise;
+    if (!this.visionModule?.FaceDetector || !this.fileset) return null;
+
+    this.detectorInitPromise = (async () => {
+      try {
+        this.fullRangeDetector = await this.visionModule.FaceDetector.createFromOptions(
+          this.fileset,
+          {
+            baseOptions: {
+              modelAssetPath: FACE_DETECTOR_FULL_RANGE_MODEL,
+              delegate: 'CPU',
+            },
+            runningMode: 'IMAGE',
+            minDetectionConfidence: 0.3,
+            minSuppressionThreshold: 0.3,
+          }
+        );
+        return this.fullRangeDetector;
+      } catch (err) {
+        console.warn('Full-range FaceDetector unavailable:', err);
+        return null;
+      }
+    })();
+
+    return this.detectorInitPromise;
   }
 
   resetArcFaceForRetry() {
@@ -158,30 +198,135 @@ export class WebFaceEngine {
     };
   }
 
+  async detectFacesWithFullRange(workCanvas, landmarker, sensitiveLandmarker) {
+    const w = workCanvas.width;
+    const h = workCanvas.height;
+    const found = [];
+
+    // Pass A: Direct MediaPipe FaceLandmarker on full image
+    try {
+      const res = landmarker.detect(workCanvas);
+      const lms = res?.faceLandmarks || [];
+      for (let i = 0; i < lms.length; i++) {
+        const mappedLm = lms[i].map((p) => ({ x: p.x, y: p.y }));
+        const box = computeBoundingBox(mappedLm, w, h);
+        found.push({
+          mappedLm,
+          box,
+          matrix: res?.facialTransformationMatrixes?.[i] || null,
+        });
+      }
+    } catch (err) {
+      console.warn('FaceLandmarker pass error:', err);
+    }
+
+    // Pass B: Full-range BlazeFace catches distant/smaller faces in group photos and wide HEIC shots
+    const fullDetector = await this.ensureFullRangeDetector();
+    if (fullDetector) {
+      let detections = [];
+      try {
+        detections = fullDetector.detect(workCanvas)?.detections || [];
+      } catch (err) {
+        console.warn('Full-range FaceDetector pass error:', err);
+      }
+
+      const cropRunner = sensitiveLandmarker || (await this.ensureSensitiveDetector()) || landmarker;
+
+      for (const det of detections) {
+        if (found.length >= MAX_GROUP_FACES) break;
+        const bb = det.boundingBox;
+        if (!bb || bb.width < 14 || bb.height < 14) continue;
+
+        const detBox = {
+          left: clamp(bb.originX, 0, w - 1),
+          top: clamp(bb.originY, 0, h - 1),
+          width: clamp(bb.width, 1, w - clamp(bb.originX, 0, w - 1)),
+          height: clamp(bb.height, 1, h - clamp(bb.originY, 0, h - 1)),
+        };
+
+        // Skip if already matched by FaceLandmarker
+        if (found.some((existing) => boxIoU(existing.box, detBox) > 0.3 || boxesStronglyOverlap(existing.box, detBox))) {
+          continue;
+        }
+
+        // Crop padded region around this detected face and run FaceLandmarker on optimal resolution
+        let landed = false;
+        for (const padRatio of [0.52, 0.35]) {
+          const cropped = cropRegionCanvas(workCanvas, detBox, padRatio, 420, 640);
+          try {
+            const subRes = cropRunner.detect(cropped.canvas);
+            const subLm = subRes?.faceLandmarks?.[0];
+            if (subLm?.length) {
+              const mappedLm = subLm.map((p) => cropped.mapToSource(p.x, p.y));
+              const refinedBox = computeBoundingBox(mappedLm, w, h);
+              if (!found.some((existing) => boxIoU(existing.box, refinedBox) > 0.35)) {
+                found.push({
+                  mappedLm,
+                  box: refinedBox,
+                  matrix: subRes?.facialTransformationMatrixes?.[0] || null,
+                });
+              }
+              landed = true;
+              break;
+            }
+          } catch {
+            // Try tighter crop or fallback below
+          }
+        }
+
+        // If FaceLandmarker still couldn't fit a 478-pt mesh (e.g. sharp profile or tiny crowd face),
+        // synthesize safe placeholder landmarks from BlazeFace's 6 keypoints so the user can still pick it!
+        if (!landed && det.keypoints?.length >= 4) {
+          const synth = buildFallbackLandmarksFromDetection(detBox, det.keypoints, w, h);
+          if (synth) {
+            found.push({
+              mappedLm: synth.mappedLm,
+              box: detBox,
+              matrix: null,
+              isKeypointFallback: true,
+              fiveLandmarksOverride: synth.fiveLandmarks,
+            });
+          }
+        }
+      }
+    }
+
+    return found;
+  }
+
   async analyzeCanvas(canvas, onStatus) {
     const landmarker = await this.ensureDetector(onStatus);
     onStatus?.('Знаходимо обличчя на фото…');
 
-    let res = landmarker.detect(canvas);
-    let faces = res?.faceLandmarks || [];
-    let mapBack = (nx, ny) => ({ x: nx, y: ny });
+    let workingCanvas = canvas;
+    let appliedRotationDeg = 0;
     let usedAutoEnhance = false;
     let detectionVariant = 'original';
 
-    if (!faces.length) {
+    let foundFaces = await this.detectFacesWithFullRange(workingCanvas, landmarker, null);
+
+    // If 0 faces on original pass, try enhancement / de-blocking variants
+    if (!foundFaces.length) {
       const sensitive = await this.ensureSensitiveDetector();
       const fallbackOrder = ['upscaled_smooth', 'deblock_strong', 'padded_soft'];
 
       for (const variant of fallbackOrder) {
         onStatus?.('Покращуємо фото та шукаємо обличчя ще раз…');
-        // Yield briefly so the browser can paint the status text
         await new Promise((r) => setTimeout(r, 0));
-        const prepared = createDetectionFallbackCanvas(canvas, variant);
-        const attempt = (sensitive || landmarker).detect(prepared.canvas);
-        if (attempt?.faceLandmarks?.length) {
-          res = attempt;
-          faces = attempt.faceLandmarks;
-          mapBack = prepared.mapBack;
+        const prepared = createDetectionFallbackCanvas(workingCanvas, variant);
+        const attempt = await this.detectFacesWithFullRange(
+          prepared.canvas,
+          sensitive || landmarker,
+          sensitive
+        );
+        if (attempt.length) {
+          const pw = workingCanvas.width;
+          const ph = workingCanvas.height;
+          foundFaces = attempt.map((f) => {
+            const mappedLm = f.mappedLm.map((p) => prepared.mapBack(p.x, p.y));
+            const box = computeBoundingBox(mappedLm, pw, ph);
+            return { ...f, mappedLm, box, fiveLandmarksOverride: null };
+          });
           usedAutoEnhance = true;
           detectionVariant = variant;
           break;
@@ -189,21 +334,42 @@ export class WebFaceEngine {
       }
     }
 
-    if (!faces.length) return null;
+    // If still 0 faces (common for HEIC photos with un-applied EXIF rotation), test 90 / 270 / 180 deg!
+    if (!foundFaces.length) {
+      const sensitive = await this.ensureSensitiveDetector();
+      for (const deg of [90, 270, 180]) {
+        onStatus?.('Перевіряємо орієнтацію фото…');
+        await new Promise((r) => setTimeout(r, 0));
+        const rotated = rotateCanvas(canvas, deg);
+        const attempt = await this.detectFacesWithFullRange(
+          rotated,
+          sensitive || landmarker,
+          sensitive
+        );
+        if (attempt.length) {
+          workingCanvas = rotated;
+          appliedRotationDeg = deg;
+          foundFaces = attempt;
+          detectionVariant = `rotated_${deg}`;
+          break;
+        }
+      }
+    }
 
-    const w = canvas.width;
-    const h = canvas.height;
+    if (!foundFaces.length) return null;
 
-    // Build all detected face candidates sorted largest-first, mapped back to canvas pixels
-    const candidates = faces
-      .map((lm, i) => {
-        const mappedLm = lm.map((p) => mapBack(p.x, p.y));
-        const box = computeBoundingBox(mappedLm, w, h);
-        const pts = mappedLm.map((p) => ({ x: p.x * w, y: p.y * h }));
+    const w = workingCanvas.width;
+    const h = workingCanvas.height;
+
+    // Build all detected face candidates sorted largest-first
+    const candidates = foundFaces
+      .map((item) => {
+        const box = item.box;
+        const pts = item.mappedLm.map((p) => ({ x: p.x * w, y: p.y * h }));
         const autoCropRectNorm = computeHeadAndShouldersCropNorm(box, w, h);
-        const pose = extractHeadPose(res?.facialTransformationMatrixes?.[i]);
-        const fiveLandmarks = extractFiveArcFaceLandmarks(pts);
-        const thumbCanvas = renderCroppedPortrait(canvas, faceThumbCropNorm(box, w, h), {
+        const pose = extractHeadPose(item.matrix);
+        const fiveLandmarks = item.fiveLandmarksOverride || extractFiveArcFaceLandmarks(pts);
+        const thumbCanvas = renderCroppedPortrait(workingCanvas, faceThumbCropNorm(box, w, h), {
           scale: 1,
           offsetX: 0,
           offsetY: 0,
@@ -227,11 +393,12 @@ export class WebFaceEngine {
         };
       })
       .sort((a, b) => b.area - a.area)
+      .slice(0, MAX_GROUP_FACES)
       .map(({ area, ...rest }, idx) => ({ index: idx, ...rest }));
 
     const primary = candidates[0];
     const { features, arcFaceAvailable } = await this.extractFaceFeatures(
-      canvas,
+      workingCanvas,
       primary,
       onStatus
     );
@@ -244,6 +411,8 @@ export class WebFaceEngine {
       arcFaceAvailable,
       usedAutoEnhance,
       detectionVariant,
+      appliedRotationDeg,
+      orientedCanvas: appliedRotationDeg !== 0 ? workingCanvas : null,
     };
   }
 
@@ -420,28 +589,27 @@ export class WebFaceEngine {
   }
 
   getEngineStatusSummary() {
-    const det = this.detectorReady ? 'MediaPipe FaceLandmarker готовий' : 'MediaPipe FaceLandmarker завантажується при першому фото';
+    const det = this.lastDetectorError
+      ? `Помилка детектора (${this.lastDetectorError})`
+      : this.detectorReady
+        ? this.fullRangeDetector
+          ? 'MediaPipe FaceLandmarker + Full-Range готовий'
+          : 'MediaPipe FaceLandmarker готовий'
+        : 'MediaPipe FaceLandmarker завантажується при першому фото';
     return `${det} · ${this.arcFace.getStatusLabel()}`;
   }
 }
 
-async function createLandmarkerWithFallback(FaceLandmarker, fileset, minConfidence) {
+async function createLandmarkerWithCpuFirst(FaceLandmarker, fileset, minConfidence, numFaces = MAX_GROUP_FACES) {
   const commonOptions = {
     runningMode: 'IMAGE',
-    numFaces: 6,
+    numFaces,
     minFaceDetectionConfidence: minConfidence,
     minFacePresenceConfidence: minConfidence,
     outputFacialTransformationMatrixes: true,
   };
+  // CPU delegate avoids silent WebGL black-texture failures on offscreen canvases (especially after HEIC decode)
   try {
-    return await FaceLandmarker.createFromOptions(fileset, {
-      baseOptions: {
-        modelAssetPath: FACE_LANDMARKER_MODEL,
-        delegate: 'GPU',
-      },
-      ...commonOptions,
-    });
-  } catch {
     return await FaceLandmarker.createFromOptions(fileset, {
       baseOptions: {
         modelAssetPath: FACE_LANDMARKER_MODEL,
@@ -449,7 +617,91 @@ async function createLandmarkerWithFallback(FaceLandmarker, fileset, minConfiden
       },
       ...commonOptions,
     });
+  } catch {
+    return await FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath: FACE_LANDMARKER_MODEL,
+        delegate: 'GPU',
+      },
+      ...commonOptions,
+    });
   }
+}
+
+function boxIoU(a, b) {
+  const x1 = Math.max(a.left, b.left);
+  const y1 = Math.max(a.top, b.top);
+  const x2 = Math.min(a.left + a.width, b.left + b.width);
+  const y2 = Math.min(a.top + a.height, b.top + b.height);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  if (inter <= 0) return 0;
+  const union = a.width * a.height + b.width * b.height - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function boxesStronglyOverlap(a, b) {
+  const x1 = Math.max(a.left, b.left);
+  const y1 = Math.max(a.top, b.top);
+  const x2 = Math.min(a.left + a.width, b.left + b.width);
+  const y2 = Math.min(a.top + a.height, b.top + b.height);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  if (inter <= 0) return false;
+  const minArea = Math.min(a.width * a.height, b.width * b.height);
+  return minArea > 0 && inter / minArea > 0.55;
+}
+
+function buildFallbackLandmarksFromDetection(detBox, keypoints, imgW, imgH) {
+  // BlazeFace keypoints: [0]=rightEye, [1]=leftEye, [2]=noseTip, [3]=mouthCenter, [4]=rightEar, [5]=leftEar
+  const k = (idx, fx, fy) => {
+    const kp = keypoints[idx];
+    if (kp && typeof kp.x === 'number' && typeof kp.y === 'number') {
+      return { x: clamp(kp.x, 0, 1), y: clamp(kp.y, 0, 1) };
+    }
+    return {
+      x: clamp((detBox.left + detBox.width * fx) / imgW, 0, 1),
+      y: clamp((detBox.top + detBox.height * fy) / imgH, 0, 1),
+    };
+  };
+
+  const eyeA = k(0, 0.34, 0.38);
+  const eyeB = k(1, 0.66, 0.38);
+  const nose = k(2, 0.5, 0.56);
+  const mouthC = k(3, 0.5, 0.76);
+  const [imgLeftEye, imgRightEye] = eyeA.x <= eyeB.x ? [eyeA, eyeB] : [eyeB, eyeA];
+  const mouthHalfSpan = Math.max(detBox.width * 0.16, 4) / imgW;
+  const mouthL = { x: clamp(mouthC.x - mouthHalfSpan, 0, 1), y: mouthC.y };
+  const mouthR = { x: clamp(mouthC.x + mouthHalfSpan, 0, 1), y: mouthC.y };
+
+  // Build safe 478-point array so downstream geometry extractors never dereference undefined
+  const cx = (detBox.left + detBox.width / 2) / imgW;
+  const cy = (detBox.top + detBox.height / 2) / imgH;
+  const mappedLm = Array.from({ length: 478 }, () => ({ x: cx, y: cy }));
+  const setAll = (indices, pt) => {
+    for (const i of indices) mappedLm[i] = pt;
+  };
+  setAll(IDX.LEFT_EYE, imgLeftEye);
+  setAll(IDX.RIGHT_EYE, imgRightEye);
+  setAll(IDX.NOSE_BRIDGE, nose);
+  setAll(IDX.NOSE_BOTTOM, nose);
+  mappedLm[IDX.NOSE_TIP] = nose;
+  setAll(IDX.UPPER_LIP_TOP, mouthC);
+  setAll(IDX.UPPER_LIP_BOTTOM, mouthC);
+  setAll(IDX.LOWER_LIP_TOP, mouthC);
+  setAll(IDX.LOWER_LIP_BOTTOM, mouthC);
+  mappedLm[IDX.MOUTH_LEFT] = mouthL;
+  mappedLm[IDX.MOUTH_RIGHT] = mouthR;
+  mappedLm[IDX.FACE_OVAL[0]] = { x: cx, y: clamp(detBox.top / imgH, 0, 1) };
+  mappedLm[IDX.FACE_OVAL[18]] = { x: cx, y: clamp((detBox.top + detBox.height) / imgH, 0, 1) };
+  mappedLm[IDX.FACE_OVAL[8]] = { x: clamp((detBox.left + detBox.width) / imgW, 0, 1), y: cy };
+  mappedLm[IDX.FACE_OVAL[28]] = { x: clamp(detBox.left / imgW, 0, 1), y: cy };
+
+  return {
+    mappedLm,
+    fiveLandmarks: [imgLeftEye, imgRightEye, nose, mouthL, mouthR].map((p) => ({
+      x: p.x * imgW,
+      y: p.y * imgH,
+    })),
+  };
 }
 
 function computeBoundingBox(landmarks, w, h) {

@@ -12,8 +12,9 @@ import {
   isHeicFile,
   isSupportedImageFile,
   renderCroppedPortrait,
-} from './engine/imageUtil.js?v=1.3.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.3.0';
+  rotateCanvas,
+} from './engine/imageUtil.js?v=1.4.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.4.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -22,7 +23,7 @@ import {
   formatTraitBreakdownText,
   renderHorizontalCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.3.0';
+} from './engine/cardExporter.js?v=1.4.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -88,6 +89,8 @@ const state = {
 let cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
 let cropDraftFaceIndex = 0;
 let cropDraftEnhanced = false;
+let cropDraftRotationDeg = 0;
+let cropRotatedCache = { src: null, deg: 0, canvas: null };
 let cropDragging = false;
 let cropDragStart = { x: 0, y: 0, offsetX: 0, offsetY: 0 };
 let resetCropGestures = () => {};
@@ -133,6 +136,7 @@ const els = {
   cropZoomReadout: document.getElementById('crop-zoom-readout'),
   cropAutoBtn: document.getElementById('crop-auto-btn'),
   cropEnhanceBtn: document.getElementById('crop-enhance-btn'),
+  cropRotateBtn: document.getElementById('crop-rotate-btn'),
   cropLabelInput: document.getElementById('crop-label-input'),
   cropReplaceBtn: document.getElementById('crop-replace-btn'),
   cropRemoveBtn: document.getElementById('crop-remove-btn'),
@@ -318,7 +322,7 @@ function replacePersonFile(personId, file) {
   const person = state.persons.find((p) => p.id === personId);
   if (!person || !file) return;
 
-  if (person.croppedUrl) URL.revokeObjectURL(person.croppedUrl);
+  if (person.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(person.croppedUrl);
   person.file = file;
   person.rawSourceCanvas = null;
   person.enhancedSourceCanvas = null;
@@ -341,6 +345,7 @@ function replacePersonFile(personId, file) {
   }
 
   closeCropModal();
+  if (state.facePickerPersonId === personId) closeFacePickerModal();
   renderAll();
   enqueuePersonAnalysis(person);
 }
@@ -349,7 +354,7 @@ function removePerson(personId) {
   const idx = state.persons.findIndex((p) => p.id === personId);
   if (idx === -1) return;
   const [removed] = state.persons.splice(idx, 1);
-  if (removed.croppedUrl) URL.revokeObjectURL(removed.croppedUrl);
+  if (removed.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(removed.croppedUrl);
 
   for (const key of Array.from(state.results.keys())) {
     if (key.includes(personId)) state.results.delete(key);
@@ -370,12 +375,13 @@ function removePerson(personId) {
   }
 
   closeCropModal();
+  if (state.facePickerPersonId === personId) closeFacePickerModal();
   renderAll();
 }
 
 function clearAll() {
   for (const p of state.persons) {
-    if (p.croppedUrl) URL.revokeObjectURL(p.croppedUrl);
+    if (p.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(p.croppedUrl);
   }
   state.persons = [];
   state.results.clear();
@@ -448,11 +454,17 @@ async function analyzePerson(person, options = {}) {
     analysis = await faceEngine.analyzeCanvas(sourceCanvas, updateAnalyzingStatus);
   } catch (err) {
     console.warn('Face analysis error:', err);
+    faceEngine.lastDetectorError = err?.message || String(err);
     if (!state.persons.includes(person)) return;
     const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
     await applyCroppedCanvas(person, sourceCanvas, fallbackRect, { scale: 1, offsetX: 0, offsetY: 0 });
     person.status = 'NO_FACE';
-    showSnackbar('Не вдалося завантажити модуль виявлення обличчя. Перевірте інтернет-зʼєднання.');
+    state.analyzingStatusText = 'Аналізуємо портрети…';
+    showSnackbar(
+      faceEngine.detectorReady
+        ? 'Помилка аналізу обличчя — деталі у «?».'
+        : 'Не вдалося завантажити модуль виявлення обличчя. Перевірте інтернет-зʼєднання.'
+    );
     renderAll();
     return;
   }
@@ -468,10 +480,23 @@ async function analyzePerson(person, options = {}) {
     return;
   }
 
+  if (analysis.orientedCanvas && analysis.appliedRotationDeg) {
+    if (person.enhanced) {
+      person.enhancedSourceCanvas = analysis.orientedCanvas;
+      if (person.rawSourceCanvas) {
+        person.rawSourceCanvas = rotateCanvas(person.rawSourceCanvas, analysis.appliedRotationDeg);
+      }
+    } else {
+      person.rawSourceCanvas = analysis.orientedCanvas;
+      person.enhancedSourceCanvas = null;
+    }
+    person.sourceCanvas = analysis.orientedCanvas;
+  }
+
   person.detectedFaces = analysis.detectedFaces || [];
   person.selectedFaceIndex = analysis.selectedFaceIndex || 0;
   person.usedAutoEnhance = Boolean(analysis.usedAutoEnhance);
-  await applyCroppedCanvas(person, sourceCanvas, analysis.autoCropRectNorm, {
+  await applyCroppedCanvas(person, person.sourceCanvas, analysis.autoCropRectNorm, {
     scale: 1,
     offsetX: 0,
     offsetY: 0,
@@ -487,6 +512,8 @@ async function analyzePerson(person, options = {}) {
     showSnackbar(
       `Знайдено ${formatFacesCount(person.detectedFaces.length)} — натисніть бейдж на фото, щоб обрати потрібну.`
     );
+  } else if (analysis.appliedRotationDeg) {
+    showSnackbar(`Фото автоматично повернуто на ${analysis.appliedRotationDeg}° для розпізнавання обличчя.`);
   } else if (person.usedAutoEnhance) {
     showSnackbar('Обличчя знайдено після автоматичного покращення фото.');
   }
@@ -504,7 +531,7 @@ async function applyCroppedCanvas(person, sourceCanvas, baseRect, adjustment) {
   person.autoCropRectNorm = baseRect;
   person.croppedCanvas = cropped;
   person.thumbUrl = createThumbnailDataUrl(cropped);
-  if (person.croppedUrl) URL.revokeObjectURL(person.croppedUrl);
+  if (person.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(person.croppedUrl);
   person.croppedUrl = cropped.toDataURL('image/jpeg', 0.92);
 }
 
@@ -824,14 +851,16 @@ function renderDetailsArea(first, second, result) {
 
   if (noFacePerson && !isAnalyzingAny) {
     const canEnhanceRetry = Boolean(noFacePerson.rawSourceCanvas) && !noFacePerson.enhanced;
+    const canRotateRetry = Boolean(noFacePerson.rawSourceCanvas);
     els.detailsArea.innerHTML = `
       <div class="error-card">
         <h2 class="error-card-title">Обличчя не знайдено</h2>
-        <p class="error-card-body">Не вдалося знайти обличчя — іноді заважає пікселізація, сильне стиснення або замалий розмір. Спробуйте покращити фото або обрати чіткіший портрет анфас.</p>
+        <p class="error-card-body">Спробуйте покращити фото, повернути на 90° або відкрийте портрет, наблизьте потрібне обличчя й натисніть «Готово».</p>
         <div class="btn-row">
           ${canEnhanceRetry ? `<button type="button" id="btn-enhance-retry" class="btn btn-primary" data-testid="enhance_retry_button">Покращити й повторити</button>` : ''}
           <button type="button" id="btn-replace-noface" class="btn btn-outlined">Замінити фото</button>
         </div>
+        ${canRotateRetry ? `<button type="button" id="btn-rotate-noface" class="text-btn" data-testid="rotate_retry_button" style="align-self:center;margin-top:2px;">Повернути на 90° і повторити</button>` : ''}
       </div>
     `;
     document.getElementById('btn-enhance-retry')?.addEventListener('click', () => {
@@ -843,6 +872,13 @@ function renderDetailsArea(first, second, result) {
         minSideTarget: 960,
         maxSideLimit: 1400,
       });
+      noFacePerson.status = 'ANALYZING';
+      renderAll();
+      enqueuePersonAnalysis(noFacePerson);
+    });
+    document.getElementById('btn-rotate-noface')?.addEventListener('click', () => {
+      noFacePerson.rawSourceCanvas = rotateCanvas(noFacePerson.rawSourceCanvas, 90);
+      noFacePerson.enhancedSourceCanvas = null;
       noFacePerson.status = 'ANALYZING';
       renderAll();
       enqueuePersonAnalysis(noFacePerson);
@@ -914,6 +950,7 @@ function openCropModal(personId) {
   cropDraft = { ...person.adjustment };
   cropDraftFaceIndex = person.selectedFaceIndex || 0;
   cropDraftEnhanced = Boolean(person.enhanced);
+  cropDraftRotationDeg = 0;
   els.cropLabelInput.value = person.label;
   els.cropZoomSlider.value = String(cropDraft.scale);
   els.cropZoomReadout.textContent = `${cropDraft.scale.toFixed(1)}×`;
@@ -922,6 +959,7 @@ function openCropModal(personId) {
   els.cropEnhanceBtn.classList.toggle('active', cropDraftEnhanced);
   els.cropEnhanceBtn.setAttribute('aria-pressed', String(cropDraftEnhanced));
   els.cropEnhanceBtn.classList.toggle('hidden', !person.rawSourceCanvas);
+  els.cropRotateBtn.classList.toggle('hidden', !person.rawSourceCanvas);
 
   const faces = person.detectedFaces || [];
   const hasMulti = faces.length >= 2;
@@ -954,6 +992,8 @@ function refreshCropFaceStrip(person) {
 function closeCropModal() {
   state.editingPersonId = null;
   cropDragging = false;
+  cropDraftRotationDeg = 0;
+  cropRotatedCache = { src: null, deg: 0, canvas: null };
   resetCropGestures();
   els.cropModal.classList.add('hidden');
   syncBodyScrollLock();
@@ -966,10 +1006,24 @@ function drawCropPreview() {
   ctx.clearRect(0, 0, els.cropCanvas.width, els.cropCanvas.height);
 
   const selectedFace = person.detectedFaces?.[cropDraftFaceIndex];
-  const baseRect = selectedFace?.autoCropRectNorm || person.autoCropRectNorm;
-  const previewSource = cropDraftEnhanced
+  const baseCanvas = cropDraftEnhanced
     ? getOrCreateEnhancedSource(person) || person.sourceCanvas
     : person.rawSourceCanvas || person.sourceCanvas;
+  let previewSource = baseCanvas;
+  if (baseCanvas && cropDraftRotationDeg !== 0) {
+    if (cropRotatedCache.src !== baseCanvas || cropRotatedCache.deg !== cropDraftRotationDeg) {
+      cropRotatedCache = {
+        src: baseCanvas,
+        deg: cropDraftRotationDeg,
+        canvas: rotateCanvas(baseCanvas, cropDraftRotationDeg),
+      };
+    }
+    previewSource = cropRotatedCache.canvas;
+  }
+  const baseRect =
+    cropDraftRotationDeg !== 0 && previewSource
+      ? defaultPortraitCropNorm(previewSource.width, previewSource.height)
+      : selectedFace?.autoCropRectNorm || person.autoCropRectNorm;
 
   if (previewSource && baseRect) {
     const rendered = renderCroppedPortrait(previewSource, baseRect, cropDraft);
@@ -1026,8 +1080,13 @@ async function saveCropModal() {
   const cleanLabel = els.cropLabelInput.value.trim().slice(0, 24) || person.label;
   person.label = cleanLabel;
 
+  const rotatedChanged = cropDraftRotationDeg !== 0 && Boolean(person.rawSourceCanvas);
   const enhanceChanged = cropDraftEnhanced !== Boolean(person.enhanced);
-  if (enhanceChanged && person.rawSourceCanvas) {
+  if ((rotatedChanged || enhanceChanged) && person.rawSourceCanvas) {
+    if (rotatedChanged) {
+      person.rawSourceCanvas = rotateCanvas(person.rawSourceCanvas, cropDraftRotationDeg);
+      person.enhancedSourceCanvas = null;
+    }
     person.enhanced = cropDraftEnhanced;
     person.adjustment = { scale: 1, offsetX: 0, offsetY: 0 };
     person.detectedFaces = [];
@@ -1041,7 +1100,11 @@ async function saveCropModal() {
     renderAll();
     enqueuePersonAnalysis(person);
     showSnackbar(
-      person.enhanced ? 'Покращення якості увімкнено — оновлюємо аналіз' : 'Повернено оригінал фото'
+      rotatedChanged
+        ? 'Фото повернуто — оновлюємо аналіз'
+        : person.enhanced
+          ? 'Покращення якості увімкнено — оновлюємо аналіз'
+          : 'Повернено оригінал фото'
     );
     return;
   }
@@ -1064,6 +1127,19 @@ async function saveCropModal() {
   person.adjustment = { ...cropDraft };
   if (changed && person.sourceCanvas && person.autoCropRectNorm) {
     await applyCroppedCanvas(person, person.sourceCanvas, person.autoCropRectNorm, person.adjustment);
+    // If NO_FACE photo was zoomed/re-framed around a specific face, automatically re-detect inside that crop!
+    if (person.status === 'NO_FACE' && (cropDraft.scale > 1.05 || cropDraft.offsetX !== 0 || cropDraft.offsetY !== 0)) {
+      person.rawSourceCanvas = person.croppedCanvas;
+      person.enhancedSourceCanvas = null;
+      person.sourceCanvas = person.croppedCanvas;
+      person.adjustment = { scale: 1, offsetX: 0, offsetY: 0 };
+      person.status = 'ANALYZING';
+      closeCropModal();
+      renderAll();
+      enqueuePersonAnalysis(person);
+      showSnackbar('Шукаємо обличчя у вибраному кадрі…');
+      return;
+    }
   }
 
   closeCropModal();
@@ -1496,6 +1572,14 @@ function initEvents() {
     cropDraftEnhanced = !cropDraftEnhanced;
     els.cropEnhanceBtn.classList.toggle('active', cropDraftEnhanced);
     els.cropEnhanceBtn.setAttribute('aria-pressed', String(cropDraftEnhanced));
+    drawCropPreview();
+  });
+  els.cropRotateBtn.addEventListener('click', () => {
+    cropDraftRotationDeg = (cropDraftRotationDeg + 90) % 360;
+    cropDraft = { scale: 1, offsetX: 0, offsetY: 0 };
+    els.cropZoomSlider.value = '1';
+    els.cropZoomReadout.textContent = '1.0×';
+    els.cropAutoBtn.disabled = true;
     drawCropPreview();
   });
   els.cropZoomSlider.addEventListener('input', () => {
