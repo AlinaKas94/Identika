@@ -5,7 +5,7 @@
  */
 
 import { PORTRAIT_ASPECT } from './imageUtil.js?v=1.5.0';
-import { TRAIT_LABELS } from './faceEngine.js?v=1.5.0';
+import { TRAIT_LABELS } from './faceEngine.js?v=1.5.1';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;

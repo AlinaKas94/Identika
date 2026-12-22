@@ -112,7 +112,7 @@ export class WebFaceEngine {
       this.visionModule = vision;
       const { FilesetResolver, FaceLandmarker } = vision;
       this.fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_DIR);
-      this.landmarker = await createLandmarkerWithCpuFirst(FaceLandmarker, this.fileset, 0.38, MAX_GROUP_FACES);
+      this.landmarker = await createLandmarkerWithCpuFirst(FaceLandmarker, this.fileset, 0.48, MAX_GROUP_FACES);
       this.detectorReady = true;
       this.lastDetectorError = null;
       return this.landmarker;
@@ -137,7 +137,7 @@ export class WebFaceEngine {
         this.sensitiveLandmarker = await createLandmarkerWithCpuFirst(
           this.visionModule.FaceLandmarker,
           this.fileset,
-          0.22,
+          0.36,
           MAX_GROUP_FACES
         );
         return this.sensitiveLandmarker;
@@ -164,7 +164,7 @@ export class WebFaceEngine {
               delegate: 'CPU',
             },
             runningMode: 'IMAGE',
-            minDetectionConfidence: 0.3,
+            minDetectionConfidence: 0.5,
             minSuppressionThreshold: 0.3,
           }
         );
@@ -205,7 +205,8 @@ export class WebFaceEngine {
     };
   }
 
-  async detectFacesWithFullRange(workCanvas, landmarker, sensitiveLandmarker) {
+  async detectFacesWithFullRange(workCanvas, landmarker, sensitiveLandmarker, options = {}) {
+    const allowKeypointFallback = options.allowKeypointFallback !== false;
     const w = workCanvas.width;
     const h = workCanvas.height;
     const found = [];
@@ -282,8 +283,15 @@ export class WebFaceEngine {
         }
 
         // If FaceLandmarker still couldn't fit a 478-pt mesh (e.g. sharp profile or tiny crowd face),
-        // synthesize safe placeholder landmarks from BlazeFace's 6 keypoints so the user can still pick it!
-        if (!landed && det.keypoints?.length >= 4) {
+        // only allow BlazeFace keypoint fallback when confidence is high and geometry is anatomically plausible.
+        const detScore = det.categories?.[0]?.score ?? 0;
+        if (
+          allowKeypointFallback &&
+          !landed &&
+          detScore >= 0.72 &&
+          det.keypoints?.length >= 4 &&
+          isPlausibleFaceKeypoints(detBox, det.keypoints, w, h)
+        ) {
           const synth = buildFallbackLandmarksFromDetection(detBox, det.keypoints, w, h);
           if (synth) {
             found.push({
@@ -324,7 +332,8 @@ export class WebFaceEngine {
         const attempt = await this.detectFacesWithFullRange(
           prepared.canvas,
           sensitive || landmarker,
-          sensitive
+          sensitive,
+          { allowKeypointFallback: false }
         );
         if (attempt.length) {
           const pw = workingCanvas.width;
@@ -351,7 +360,8 @@ export class WebFaceEngine {
         const attempt = await this.detectFacesWithFullRange(
           rotated,
           sensitive || landmarker,
-          sensitive
+          sensitive,
+          { allowKeypointFallback: false }
         );
         if (attempt.length) {
           workingCanvas = rotated;
@@ -655,6 +665,49 @@ function boxesStronglyOverlap(a, b) {
   if (inter <= 0) return false;
   const minArea = Math.min(a.width * a.height, b.width * b.height);
   return minArea > 0 && inter / minArea > 0.55;
+}
+
+function isPlausibleFaceKeypoints(detBox, keypoints, imgW, imgH) {
+  if (!detBox || detBox.width < 1 || detBox.height < 1 || keypoints.length < 4) return false;
+  const aspect = detBox.width / detBox.height;
+  if (aspect < 0.55 || aspect > 1.45) return false;
+
+  const toPx = (kp) => {
+    if (!kp || typeof kp.x !== 'number' || typeof kp.y !== 'number') return null;
+    return { x: kp.x * imgW, y: kp.y * imgH };
+  };
+  const eyeA = toPx(keypoints[0]);
+  const eyeB = toPx(keypoints[1]);
+  const nose = toPx(keypoints[2]);
+  const mouth = toPx(keypoints[3]);
+  if (!eyeA || !eyeB || !nose || !mouth) return false;
+
+  // Core keypoints should fall within a slightly padded bounding box
+  const padX = detBox.width * 0.1;
+  const padY = detBox.height * 0.1;
+  for (const pt of [eyeA, eyeB, nose, mouth]) {
+    if (
+      pt.x < detBox.left - padX ||
+      pt.x > detBox.left + detBox.width + padX ||
+      pt.y < detBox.top - padY ||
+      pt.y > detBox.top + detBox.height + padY
+    ) {
+      return false;
+    }
+  }
+
+  // Inter-eye distance relative to box width
+  const eyeDist = Math.hypot(eyeB.x - eyeA.x, eyeB.y - eyeA.y);
+  const eyeRatio = eyeDist / detBox.width;
+  if (eyeRatio < 0.18 || eyeRatio > 0.75) return false;
+
+  // Nose and mouth must progress downward from the eye midpoint (allows moderate head tilt)
+  const eyeMidY = (eyeA.y + eyeB.y) / 2;
+  const noseDy = nose.y - eyeMidY;
+  const mouthDy = mouth.y - eyeMidY;
+  if (noseDy <= detBox.height * 0.04 || mouthDy <= noseDy + detBox.height * 0.03) return false;
+
+  return true;
 }
 
 function buildFallbackLandmarksFromDetection(detBox, keypoints, imgW, imgH) {

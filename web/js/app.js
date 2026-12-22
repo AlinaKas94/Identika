@@ -14,7 +14,7 @@ import {
   renderCroppedPortrait,
   rotateCanvas,
 } from './engine/imageUtil.js?v=1.5.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.5.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.5.1';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -23,7 +23,7 @@ import {
   formatTraitBreakdownText,
   renderHorizontalCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.5.0';
+} from './engine/cardExporter.js?v=1.5.1';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
