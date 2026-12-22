@@ -13,9 +13,9 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=2.0.0';
-import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.0.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.0.0';
+} from './engine/imageUtil.js?v=2.0.1';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.0.1';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.0.1';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -24,7 +24,7 @@ import {
   formatTraitBreakdownText,
   renderComparisonCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=2.0.0';
+} from './engine/cardExporter.js?v=2.0.1';
 import {
   MAX_HISTORY_ENTRIES,
   blobToCanvas,
@@ -34,8 +34,8 @@ import {
   formatHistoryBytesUk,
   listHistoryEntries,
   saveHistoryEntry,
-} from './engine/historyStore.js?v=2.0.0';
-import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.0.0';
+} from './engine/historyStore.js?v=2.0.1';
+import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.0.1';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -121,6 +121,7 @@ let historySaveTimer = null;
 let historyThumbUrls = [];
 let historyRenderToken = 0;
 let historyRestoreToken = 0;
+let previewRenderToken = 0;
 const trackedComparisonKeys = new Set();
 const exportCanvas = document.createElement('canvas');
 
@@ -239,6 +240,49 @@ function savePref(key, value) {
 
 function pairKeyOf(a, b) {
   return a <= b ? `${a}::${b}` : `${b}::${a}`;
+}
+
+function deletePairsForPerson(personId) {
+  for (const key of Array.from(state.results.keys())) {
+    const [a, b] = key.split('::');
+    if (a === personId || b === personId) state.results.delete(key);
+  }
+}
+
+function releaseCanvas(canvas) {
+  if (canvas) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+function isCanvasReferencedElsewhere(canvas, excludePerson) {
+  if (!canvas) return false;
+  return state.persons.some(
+    (p) =>
+      p !== excludePerson &&
+      (p.rawSourceCanvas === canvas ||
+        p.enhancedSourceCanvas === canvas ||
+        p.sourceCanvas === canvas ||
+        p.croppedCanvas === canvas)
+  );
+}
+
+function releaseUnsharedPersonCanvases(person, extraCanvases = []) {
+  const unique = new Set(
+    [
+      person?.rawSourceCanvas,
+      person?.enhancedSourceCanvas,
+      person?.sourceCanvas,
+      person?.croppedCanvas,
+      ...extraCanvases,
+    ].filter(Boolean)
+  );
+  for (const canvas of unique) {
+    if (!isCanvasReferencedElsewhere(canvas, person)) {
+      releaseCanvas(canvas);
+    }
+  }
 }
 
 function getActiveFirst() {
@@ -370,6 +414,7 @@ function addFiles(fileList) {
     selectedFaceIndex: 0,
     features: null,
     status: 'ANALYZING',
+    analysisToken: 0,
   }));
 
   state.persons.push(...newEntries);
@@ -387,7 +432,9 @@ function replacePersonFile(personId, file) {
   const person = state.persons.find((p) => p.id === personId);
   if (!person || !file) return;
 
+  person.analysisToken = (person.analysisToken || 0) + 1;
   if (person.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(person.croppedUrl);
+  releaseUnsharedPersonCanvases(person);
   person.file = file;
   person.rawSourceCanvas = null;
   person.enhancedSourceCanvas = null;
@@ -405,9 +452,7 @@ function replacePersonFile(personId, file) {
   person.features = null;
   person.status = 'ANALYZING';
 
-  for (const key of Array.from(state.results.keys())) {
-    if (key.includes(personId)) state.results.delete(key);
-  }
+  deletePairsForPerson(personId);
 
   closeCropModal();
   closeOverlayModal();
@@ -420,11 +465,11 @@ function removePerson(personId) {
   const idx = state.persons.findIndex((p) => p.id === personId);
   if (idx === -1) return;
   const [removed] = state.persons.splice(idx, 1);
+  removed.analysisToken = (removed.analysisToken || 0) + 1;
   if (removed.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(removed.croppedUrl);
+  releaseUnsharedPersonCanvases(removed);
 
-  for (const key of Array.from(state.results.keys())) {
-    if (key.includes(personId)) state.results.delete(key);
-  }
+  deletePairsForPerson(personId);
 
   if (state.persons.length < 2) {
     state.activePair = null;
@@ -451,17 +496,24 @@ function clearHistorySnapshot() {
   const { first, second } = state.historySnapshot;
   if (first?.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(first.croppedUrl);
   if (second?.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(second.croppedUrl);
+  releaseCanvas(first?.croppedCanvas);
+  releaseCanvas(second?.croppedCanvas);
   state.historySnapshot = null;
 }
 
 function clearAll() {
   historyRestoreToken++;
   clearTimeout(historySaveTimer);
+  clearTimeout(state.copiedTraitsTimer);
+  state.copiedTraitsRecently = false;
   clearHistorySnapshot();
-  for (const p of state.persons) {
-    if (p.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(p.croppedUrl);
-  }
+  const toRelease = [...state.persons];
   state.persons = [];
+  for (const p of toRelease) {
+    p.analysisToken = (p.analysisToken || 0) + 1;
+    if (p.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(p.croppedUrl);
+    releaseUnsharedPersonCanvases(p);
+  }
   state.results.clear();
   state.activePair = null;
   state.nextPersonNumber = 1;
@@ -482,7 +534,9 @@ function enqueueQueuedTask(task) {
 }
 
 function enqueuePersonAnalysis(person) {
-  return enqueueQueuedTask(() => analyzePerson(person));
+  const token = (person.analysisToken || 0) + 1;
+  person.analysisToken = token;
+  return enqueueQueuedTask(() => analyzePerson(person, { token }));
 }
 
 function getOrCreateEnhancedSource(person) {
@@ -500,10 +554,12 @@ function getOrCreateEnhancedSource(person) {
 }
 
 async function analyzePerson(person, options = {}) {
-  // Check person wasn't removed while waiting in queue
-  if (!state.persons.includes(person)) return;
+  const token = typeof options.token === 'number' ? options.token : person.analysisToken || 0;
+  const isStale = () => !state.persons.includes(person) || (person.analysisToken || 0) !== token;
+  if (isStale()) return;
 
   const updateAnalyzingStatus = (msg) => {
+    if (isStale()) return;
     state.analyzingStatusText = msg;
     const statusEl = document.getElementById('analyzing-status-text');
     if (statusEl) statusEl.textContent = msg;
@@ -512,13 +568,22 @@ async function analyzePerson(person, options = {}) {
   if (!person.rawSourceCanvas || options.forceRedecode) {
     try {
       updateAnalyzingStatus('Читаємо фото…');
-      person.rawSourceCanvas = await decodeOrientedImage(person.file, updateAnalyzingStatus);
+      const decoded = await decodeOrientedImage(person.file, updateAnalyzingStatus);
+      if (isStale()) {
+        releaseCanvas(decoded);
+        return;
+      }
+      if (person.rawSourceCanvas && !isCanvasReferencedElsewhere(person.rawSourceCanvas, person)) {
+        releaseCanvas(person.rawSourceCanvas);
+      }
+      person.rawSourceCanvas = decoded;
       person.enhancedSourceCanvas = null;
       person.decodeErrorMessage = null;
     } catch (err) {
       console.warn('Decode failed:', err);
-      if (!state.persons.includes(person)) return;
+      if (isStale()) return;
       const isHeic = await isHeicFile(person.file);
+      if (isStale()) return;
       person.decodeErrorMessage = isHeic
         ? 'Не вдалося розкодувати файл HEIC/HEIF у браузері. Перевірте інтернет-зʼєднання (для завантаження декодера) або збережіть фото у JPG/PNG.'
         : 'Перевірте файл зображення або спробуйте ще раз чи замініть фото.';
@@ -530,7 +595,7 @@ async function analyzePerson(person, options = {}) {
     }
   }
 
-  if (!state.persons.includes(person)) return;
+  if (isStale()) return;
   const sourceCanvas = person.enhanced
     ? getOrCreateEnhancedSource(person) || person.rawSourceCanvas
     : person.rawSourceCanvas;
@@ -542,7 +607,7 @@ async function analyzePerson(person, options = {}) {
   } catch (err) {
     console.warn('Face analysis error:', err);
     faceEngine.lastDetectorError = err?.message || String(err);
-    if (!state.persons.includes(person)) return;
+    if (isStale()) return;
     const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
     await applyCroppedCanvas(person, sourceCanvas, fallbackRect, { scale: 1, offsetX: 0, offsetY: 0 });
     person.status = 'NO_FACE';
@@ -556,7 +621,12 @@ async function analyzePerson(person, options = {}) {
     return;
   }
 
-  if (!state.persons.includes(person)) return;
+  if (isStale()) {
+    if (analysis?.orientedCanvas && analysis.orientedCanvas !== sourceCanvas) {
+      releaseCanvas(analysis.orientedCanvas);
+    }
+    return;
+  }
 
   if (!analysis) {
     const fallbackRect = defaultPortraitCropNorm(sourceCanvas.width, sourceCanvas.height);
@@ -569,14 +639,28 @@ async function analyzePerson(person, options = {}) {
   }
 
   if (analysis.orientedCanvas && analysis.appliedRotationDeg) {
+    const prevRaw = person.rawSourceCanvas;
+    const prevEnh = person.enhancedSourceCanvas;
     if (person.enhanced) {
       person.enhancedSourceCanvas = analysis.orientedCanvas;
-      if (person.rawSourceCanvas) {
-        person.rawSourceCanvas = rotateCanvas(person.rawSourceCanvas, analysis.appliedRotationDeg);
+      if (prevRaw) {
+        person.rawSourceCanvas = rotateCanvas(prevRaw, analysis.appliedRotationDeg);
+      }
+      if (prevEnh && prevEnh !== analysis.orientedCanvas && !isCanvasReferencedElsewhere(prevEnh, person)) {
+        releaseCanvas(prevEnh);
+      }
+      if (prevRaw && !isCanvasReferencedElsewhere(prevRaw, person)) {
+        releaseCanvas(prevRaw);
       }
     } else {
       person.rawSourceCanvas = analysis.orientedCanvas;
       person.enhancedSourceCanvas = null;
+      if (prevRaw && prevRaw !== analysis.orientedCanvas && !isCanvasReferencedElsewhere(prevRaw, person)) {
+        releaseCanvas(prevRaw);
+      }
+      if (prevEnh && !isCanvasReferencedElsewhere(prevEnh, person)) {
+        releaseCanvas(prevEnh);
+      }
     }
     person.sourceCanvas = analysis.orientedCanvas;
   }
@@ -595,8 +679,8 @@ async function analyzePerson(person, options = {}) {
   if (!analysis.arcFaceAvailable && state.arcFaceAvailable) {
     state.arcFaceAvailable = false;
     state.engineMode = 'GEOMETRY_HOG';
-    trackEvent('error-arcface-fallback', 'EdgeFace-S fallback');
-    showSnackbar('EdgeFace-S не вдалося завантажити — тимчасово використовується режим «За рисами». Деталі у «?»');
+    trackEvent('error-arcface-fallback', 'Neural model fallback');
+    showSnackbar('Нейромодель не вдалося завантажити — тимчасово використовується режим «За рисами». Деталі у «?»');
   } else if (person.detectedFaces.length >= 2) {
     showSnackbar(
       `Знайдено ${formatFacesCount(person.detectedFaces.length)} — натисніть бейдж на фото, щоб обрати потрібну.`
@@ -617,12 +701,23 @@ async function analyzePerson(person, options = {}) {
 }
 
 async function applyCroppedCanvas(person, sourceCanvas, baseRect, adjustment) {
+  const prevCropped = person.croppedCanvas;
   const cropped = renderCroppedPortrait(sourceCanvas, baseRect, adjustment);
   person.autoCropRectNorm = baseRect;
   person.croppedCanvas = cropped;
   person.thumbUrl = createThumbnailDataUrl(cropped);
   if (person.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(person.croppedUrl);
   person.croppedUrl = cropped.toDataURL('image/jpeg', 0.92);
+  if (
+    prevCropped &&
+    prevCropped !== cropped &&
+    prevCropped !== person.rawSourceCanvas &&
+    prevCropped !== person.enhancedSourceCanvas &&
+    prevCropped !== person.sourceCanvas &&
+    !isCanvasReferencedElsewhere(prevCropped, person)
+  ) {
+    releaseCanvas(prevCropped);
+  }
 }
 
 function recomputeAllPairs(forceRecompute) {
@@ -654,14 +749,14 @@ function setEngineMode(mode) {
     return;
   }
   if (mode === 'ARCFACE' && !state.arcFaceAvailable) {
-    showSnackbar('Модель EdgeFace-S недоступна — використовується порівняння за рисами.');
+    showSnackbar('Нейромодель недоступна — використовується порівняння за рисами.');
     return;
   }
   if (state.engineMode === mode) return;
   state.engineMode = mode;
   trackEvent(
     mode === 'ARCFACE' ? 'engine-switch-arcface' : 'engine-switch-geometry',
-    mode === 'ARCFACE' ? 'Switch to EdgeFace-S' : 'Switch to Geometry'
+    mode === 'ARCFACE' ? 'Switch to Neural Model' : 'Switch to Geometry'
   );
   savePref(STORAGE_KEYS.engine, mode);
   recomputeAllPairs(true);
@@ -812,7 +907,7 @@ function renderEngineToggle(mount) {
       <button type="button" class="engine-opt ${arcActive ? 'active' : ''}" data-mode="ARCFACE"
         ${lockArc && !arcActive ? 'disabled' : ''} data-testid="engine_toggle_arcface">
         ${ICONS.hub}
-        <span>EdgeFace-S</span>
+        <span>Нейромодель</span>
       </button>
       <button type="button" class="engine-opt ${!arcActive ? 'active' : ''}" data-mode="GEOMETRY_HOG"
         ${lockGeo && arcActive ? 'disabled' : ''} data-testid="engine_toggle_hog">
@@ -927,7 +1022,7 @@ function renderDetailsArea(first, second, result) {
         ? `<div class="info-banner" data-testid="auto_enhance_banner">${ICONS.info}<span>Застосовано покращення зображення (згладжування пікселів і контраст), щоб надійніше знайти обличчя — точність на стиснутих фото може бути дещо нижчою.</span></div>`
         : '';
     const divergenceHtml = result.hasEngineDivergence
-      ? `<div class="info-banner" data-testid="engine_divergence_banner">${ICONS.info}<span>Загальний відсоток рахує нейромережа EdgeFace-S, а шкали нижче показують лише геометрію пропорцій зон — у різних людей вони можуть збігатися вище (середнє: ${result.avgTraitPercent}%).</span></div>`
+      ? `<div class="info-banner" data-testid="engine_divergence_banner">${ICONS.info}<span>Загальний відсоток рахує Нейромодель, а шкали нижче показують лише геометрію пропорцій зон — у різних людей вони можуть збігатися вище (середнє: ${result.avgTraitPercent}%).</span></div>`
       : '';
     const traitsHtml = result.traits
       .map(
@@ -1173,7 +1268,10 @@ function closeCropModal() {
   state.editingPersonId = null;
   cropDragging = false;
   cropDraftRotationDeg = 0;
+  releaseCanvas(cropRotatedCache.canvas);
   cropRotatedCache = { src: null, deg: 0, canvas: null };
+  els.cropCanvas.width = 0;
+  els.cropCanvas.height = 0;
   resetCropGestures();
   els.cropModal.classList.add('hidden');
   syncBodyScrollLock();
@@ -1183,6 +1281,11 @@ function drawCropPreview() {
   const person = state.persons.find((p) => p.id === state.editingPersonId);
   if (!person) return;
   const ctx = els.cropCanvas.getContext('2d');
+  if (!ctx) return;
+  if (els.cropCanvas.width !== 720 || els.cropCanvas.height !== 900) {
+    els.cropCanvas.width = 720;
+    els.cropCanvas.height = 900;
+  }
   ctx.clearRect(0, 0, els.cropCanvas.width, els.cropCanvas.height);
 
   const selectedFace = person.detectedFaces?.[cropDraftFaceIndex];
@@ -1192,6 +1295,7 @@ function drawCropPreview() {
   let previewSource = baseCanvas;
   if (baseCanvas && cropDraftRotationDeg !== 0) {
     if (cropRotatedCache.src !== baseCanvas || cropRotatedCache.deg !== cropDraftRotationDeg) {
+      releaseCanvas(cropRotatedCache.canvas);
       cropRotatedCache = {
         src: baseCanvas,
         deg: cropDraftRotationDeg,
@@ -1208,6 +1312,7 @@ function drawCropPreview() {
   if (previewSource && baseRect) {
     const rendered = renderCroppedPortrait(previewSource, baseRect, cropDraft);
     ctx.drawImage(rendered, 0, 0);
+    releaseCanvas(rendered);
   } else if (person.croppedCanvas) {
     ctx.drawImage(person.croppedCanvas, 0, 0);
   }
@@ -1217,13 +1322,13 @@ async function applyFaceSelectionToPerson(person, faceIndex, customAdjustment) {
   const face = person.detectedFaces?.[faceIndex];
   if (!face || !person.sourceCanvas) return;
 
+  const token = (person.analysisToken || 0) + 1;
+  person.analysisToken = token;
   person.selectedFaceIndex = faceIndex;
   const adj = customAdjustment || { scale: 1, offsetX: 0, offsetY: 0 };
   person.adjustment = { ...adj };
 
-  for (const key of Array.from(state.results.keys())) {
-    if (key.includes(person.id)) state.results.delete(key);
-  }
+  deletePairsForPerson(person.id);
 
   await applyCroppedCanvas(person, person.sourceCanvas, face.autoCropRectNorm, adj);
 
@@ -1241,19 +1346,21 @@ async function applyFaceSelectionToPerson(person, faceIndex, customAdjustment) {
   person.status = 'ANALYZING';
   renderAll();
   enqueueQueuedTask(async () => {
-    if (!state.persons.includes(person)) return;
+    const isStale = () => !state.persons.includes(person) || (person.analysisToken || 0) !== token;
+    if (isStale()) return;
     try {
       const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face, (msg) => {
+        if (isStale()) return;
         state.analyzingStatusText = msg;
         const statusEl = document.getElementById('analyzing-status-text');
         if (statusEl) statusEl.textContent = msg;
       });
-      if (!state.persons.includes(person)) return;
+      if (isStale()) return;
       person.features = extracted.features;
       person.status = extracted.features ? 'READY' : 'NO_FACE';
     } catch (err) {
       console.warn('Face switch extraction failed:', err);
-      if (!state.persons.includes(person)) return;
+      if (isStale()) return;
       person.features = null;
       person.status = 'NO_FACE';
       showSnackbar('Не вдалося проаналізувати обране обличчя — спробуйте ще раз.');
@@ -1286,9 +1393,7 @@ async function saveCropModal() {
     person.selectedFaceIndex = 0;
     person.features = null;
     person.status = 'ANALYZING';
-    for (const key of Array.from(state.results.keys())) {
-      if (key.includes(person.id)) state.results.delete(key);
-    }
+    deletePairsForPerson(person.id);
     closeCropModal();
     renderAll();
     enqueuePersonAnalysis(person);
@@ -1357,6 +1462,7 @@ function openFacePickerModal(personId) {
 
 function closeFacePickerModal() {
   state.facePickerPersonId = null;
+  releaseCanvas(els.facePickerCanvas);
   els.facePickerModal.classList.add('hidden');
   syncBodyScrollLock();
 }
@@ -1378,6 +1484,7 @@ function renderFacePickerModal() {
   canvas.width = cw;
   canvas.height = ch;
   const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   ctx.drawImage(src, 0, 0, cw, ch);
 
   const primaryColor = effectiveDarkTheme() ? '#7b8cff' : '#4658d8';
@@ -1475,6 +1582,7 @@ async function addFaceAsSeparatePerson(sourcePerson, faceIndex) {
     selectedFaceIndex: faceIndex,
     features: null,
     status: 'ANALYZING',
+    analysisToken: 0,
   };
 
   state.persons.push(newEntry);
@@ -1550,11 +1658,13 @@ function syncCardPreviewControls() {
 }
 
 async function refreshPreviewCanvas() {
+  const token = ++previewRenderToken;
   const first = getActiveFirst();
   const second = getActiveSecond();
   const result = getActiveResult();
   if (!first || !second || !result) return;
   await ensureCardFontsLoaded();
+  if (token !== previewRenderToken || els.previewModal.classList.contains('hidden')) return;
   renderComparisonCard(
     els.previewCanvas,
     first,
@@ -1601,12 +1711,12 @@ function openAboutModal() {
         : '';
     const altBlock =
       result.metrics?.alternateModeLabel && typeof result.metrics?.alternateModePercent === 'number'
-        ? `<div class="about-alt-note">Метод «${result.metrics.alternateModeLabel}»: ${result.metrics.alternateModePercent}%</div>`
+        ? `<div class="about-alt-note">Метод «${escapeHtml(result.metrics.alternateModeLabel)}»: ${result.metrics.alternateModePercent}%</div>`
         : '';
     els.aboutLiveMetrics.innerHTML = `
       <div class="about-metrics-head">
         <span>Результат поточної пари</span>
-        <span>${methodLabel}</span>
+        <span>${escapeHtml(methodLabel)}</span>
       </div>
       <div class="about-metrics-grid">
         <div>
@@ -1677,8 +1787,11 @@ function openOverlayModal() {
 }
 
 function closeOverlayModal() {
+  releaseCanvas(overlayFirstCanvas);
+  releaseCanvas(overlaySecondCanvas);
   overlayFirstCanvas = null;
   overlaySecondCanvas = null;
+  releaseCanvas(els.overlayCanvas);
   els.overlayModal.classList.add('hidden');
   syncBodyScrollLock();
 }
@@ -1700,9 +1813,14 @@ function syncOverlayModeUI() {
 function renderOverlayCanvas() {
   if (!overlayFirstCanvas || !overlaySecondCanvas) return;
   const canvas = els.overlayCanvas;
+  if (canvas.width !== 480 || canvas.height !== 600) {
+    canvas.width = 480;
+    canvas.height = 600;
+  }
   const w = canvas.width;
   const h = canvas.height;
   const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   ctx.clearRect(0, 0, w, h);
 
   const ratio = clamp(overlayPercent / 100, 0, 1);
@@ -1779,25 +1897,34 @@ async function retryArcFaceLoad() {
       state.engineMode = 'ARCFACE';
       savePref(STORAGE_KEYS.engine, 'ARCFACE');
 
-      for (const person of state.persons) {
-        if (!state.persons.includes(person)) continue;
+      for (const person of [...state.persons]) {
+        const token = (person.analysisToken || 0) + 1;
+        person.analysisToken = token;
         const face = person.detectedFaces?.[person.selectedFaceIndex];
         if (person.sourceCanvas && face) {
           face.features = null;
           face.arcFaceAvailable = null;
-          const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face);
-          person.features = extracted.features;
+          try {
+            const extracted = await faceEngine.extractFaceFeatures(person.sourceCanvas, face);
+            if (!state.persons.includes(person) || (person.analysisToken || 0) !== token) continue;
+            person.features = extracted.features;
+            if (extracted.features) person.status = 'READY';
+          } catch (err) {
+            console.warn('Feature re-extraction failed after model retry:', err);
+          }
         }
       }
 
       recomputeAllPairs(true);
       renderAll();
       if (!els.previewModal.classList.contains('hidden')) refreshPreviewCanvas();
-      showSnackbar('EdgeFace-S успішно завантажено!');
+      scheduleHistorySave();
+      showSnackbar('Нейромодель успішно завантажено!');
       closeAboutModal();
     } else {
-      els.engineStatusBox.textContent = faceEngine.getEngineStatusSummary();
-      showSnackbar('Не вдалося завантажити EdgeFace-S — деталі вказано внизу.');
+      const offlineNote = swReady ? ' · Офлайн-кеш активний' : '';
+      els.engineStatusBox.textContent = `${faceEngine.getEngineStatusSummary()}${offlineNote}`;
+      showSnackbar('Не вдалося завантажити нейромодель — деталі вказано внизу.');
     }
   });
 
@@ -1929,7 +2056,7 @@ function renderMatrixModal() {
     });
   });
 
-  const engineLabel = state.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
+  const engineLabel = state.engineMode === 'ARCFACE' ? 'Нейромодель' : 'За рисами';
   els.matrixFootnote.textContent = `Режим: ${engineLabel}. Натисніть будь-яку клітинку, щоб відкрити пару.`;
 }
 
@@ -2018,7 +2145,12 @@ function closeHistoryModal() {
 
 async function renderHistoryModal() {
   const token = ++historyRenderToken;
-  const entries = await listHistoryEntries();
+  let entries = [];
+  try {
+    entries = await listHistoryEntries();
+  } catch (err) {
+    console.warn('Failed to render history:', err);
+  }
   if (token !== historyRenderToken || els.historyModal.classList.contains('hidden')) return;
 
   revokeHistoryThumbUrls();
@@ -2045,7 +2177,7 @@ async function renderHistoryModal() {
       const urlB = entry.secondBlob ? URL.createObjectURL(entry.secondBlob) : '';
       if (urlA) historyThumbUrls.push(urlA);
       if (urlB) historyThumbUrls.push(urlB);
-      const engineName = entry.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
+      const engineName = entry.engineMode === 'ARCFACE' ? 'Нейромодель' : 'За рисами';
       const dateStr = formatHistoryDateUk(entry.timestamp);
       const pct = entry.result?.overallPercent ?? 0;
       const title = `${entry.firstLabel || 'Особа 1'} і ${entry.secondLabel || 'Особа 2'}`;
@@ -2083,8 +2215,12 @@ async function renderHistoryModal() {
 
   els.historyList.querySelectorAll('[data-history-delete]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await deleteHistoryEntry(btn.dataset.historyDelete);
-      await renderHistoryModal();
+      btn.disabled = true;
+      try {
+        await deleteHistoryEntry(btn.dataset.historyDelete);
+      } finally {
+        await renderHistoryModal();
+      }
     });
   });
 }
@@ -2096,12 +2232,18 @@ async function restoreHistorySnapshot(entry) {
       blobToCanvas(entry.firstBlob),
       blobToCanvas(entry.secondBlob),
     ]);
-    if (token !== historyRestoreToken) return;
+    if (token !== historyRestoreToken) {
+      releaseCanvas(firstCanvas);
+      releaseCanvas(secondCanvas);
+      return;
+    }
 
     const firstUrl = URL.createObjectURL(entry.firstBlob);
     const secondUrl = URL.createObjectURL(entry.secondBlob);
 
     clearTimeout(historySaveTimer);
+    clearTimeout(state.copiedTraitsTimer);
+    state.copiedTraitsRecently = false;
     clearHistorySnapshot();
     state.historySnapshot = {
       id: entry.id,
@@ -2233,9 +2375,14 @@ function initEvents() {
     if (e.target === els.historyModal) closeHistoryModal();
   });
   els.historyClearBtn.addEventListener('click', async () => {
-    await clearHistoryEntries();
-    await renderHistoryModal();
-    showSnackbar('Історію порівнянь очищено');
+    els.historyClearBtn.disabled = true;
+    try {
+      await clearHistoryEntries();
+      await renderHistoryModal();
+      showSnackbar('Історію порівнянь очищено');
+    } finally {
+      els.historyClearBtn.disabled = false;
+    }
   });
   els.inputMulti.addEventListener('change', () => addFiles(els.inputMulti.files));
   els.inputReplace.addEventListener('change', () => {
@@ -2434,7 +2581,11 @@ function initEvents() {
 
   els.cropFrame.addEventListener('pointerdown', (e) => {
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    els.cropFrame.setPointerCapture(e.pointerId);
+    try {
+      els.cropFrame.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic or detached pointer capture failures
+    }
     captureGestureBaseline();
   });
 
@@ -2642,6 +2793,7 @@ function attachSheetSwipeDismiss(backdrop, onClose) {
   let startY = null;
   let currentDy = 0;
   let activePointerId = null;
+  let sheetAnimTimer = null;
 
   const isMobileSheet = () => window.matchMedia('(max-width: 639px)').matches;
 
@@ -2649,11 +2801,19 @@ function attachSheetSwipeDismiss(backdrop, onClose) {
     if (!isMobileSheet()) return;
     // Don't hijack taps on close buttons inside the header
     if (e.target.closest('button')) return;
+    if (sheetAnimTimer) {
+      clearTimeout(sheetAnimTimer);
+      sheetAnimTimer = null;
+    }
     startY = e.clientY;
     currentDy = 0;
     activePointerId = e.pointerId;
     card.style.transition = 'none';
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore unsupported pointer capture
+    }
   };
 
   const onMove = (e) => {
@@ -2674,16 +2834,21 @@ function attachSheetSwipeDismiss(backdrop, onClose) {
     card.style.transition = 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)';
     backdrop.style.backgroundColor = '';
 
+    if (sheetAnimTimer) clearTimeout(sheetAnimTimer);
     if (shouldClose) {
       card.style.transform = 'translateY(100%)';
-      setTimeout(() => {
-        onClose();
+      sheetAnimTimer = setTimeout(() => {
+        sheetAnimTimer = null;
+        if (!backdrop.classList.contains('hidden')) {
+          onClose();
+        }
         card.style.transition = '';
         card.style.transform = '';
       }, 170);
     } else {
       card.style.transform = '';
-      setTimeout(() => {
+      sheetAnimTimer = setTimeout(() => {
+        sheetAnimTimer = null;
         card.style.transition = '';
       }, 210);
     }

@@ -1,5 +1,5 @@
 /**
- * Identika Web — Offline Service Worker (v2.0.0)
+ * Identika Web — Offline Service Worker (v2.0.1)
  *
  * Uses two separate caches:
  *   1. APP_CACHE    — versioned static app shell (HTML, CSS, JS, fonts, emblem)
@@ -8,25 +8,25 @@
  *                     so minor UI updates never force re-downloading ~15+ MB of models.
  */
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const APP_CACHE = `identika-app-v${APP_VERSION}`;
 const MODELS_CACHE = 'identika-models-v1';
 
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=2.0.0',
+  './styles.css?v=2.0.1',
   './manifest.webmanifest',
   './assets/identika_emblem.jpg',
   './assets/manrope.ttf',
   './assets/inter.ttf',
-  './js/app.js?v=2.0.0',
-  './js/engine/imageUtil.js?v=2.0.0',
-  './js/engine/arcFaceEmbedder.js?v=2.0.0',
-  './js/engine/faceEngine.js?v=2.0.0',
-  './js/engine/cardExporter.js?v=2.0.0',
-  './js/engine/historyStore.js?v=2.0.0',
-  './js/engine/analytics.js?v=2.0.0',
+  './js/app.js?v=2.0.1',
+  './js/engine/imageUtil.js?v=2.0.1',
+  './js/engine/arcFaceEmbedder.js?v=2.0.1',
+  './js/engine/faceEngine.js?v=2.0.1',
+  './js/engine/cardExporter.js?v=2.0.1',
+  './js/engine/historyStore.js?v=2.0.1',
+  './js/engine/analytics.js?v=2.0.1',
 ];
 
 const IMMUTABLE_MODEL_RE = /\.(onnx|tflite|task|wasm|ttf|woff2)(\?|$)/i;

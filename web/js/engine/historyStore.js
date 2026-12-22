@@ -118,8 +118,18 @@ export function canvasToHistoryBlob(srcCanvas, width = PORTRAIT_W, height = PORT
     ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, width, height);
 
     if (typeof target.toBlob === 'function') {
-      target.toBlob((blob) => resolve(blob || null), 'image/jpeg', quality);
+      target.toBlob(
+        (blob) => {
+          target.width = 0;
+          target.height = 0;
+          resolve(blob || null);
+        },
+        'image/jpeg',
+        quality
+      );
     } else {
+      target.width = 0;
+      target.height = 0;
       resolve(null);
     }
   });

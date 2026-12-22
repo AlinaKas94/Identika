@@ -12,9 +12,6 @@
 - `js/engine/historyStore.js` — локальна історія останніх 5 порівнянь у `IndexedDB` (~250–350 КБ у стисненому JPEG, без відправки на сервер).
 - `assets/` — шрифти, емблема та модель `edgeface_s_gamma_05.onnx` (14.1 МБ).
 
-### Атрибуція та ліцензія моделі
-Використовуються попередньо навчені ваги **EdgeFace-S** ([Idiap Research Institute / EdgeFace](https://github.com/otroshi/edgeface), ONNX-експорт [yakhyo/edgeface-onnx](https://github.com/yakhyo/edgeface-onnx)), які поширюються за некомерційною ліцензією **CC BY-NC-SA 4.0** (дозволено для навчальних і дослідницьких цілей за умови вказівки авторства).
-
 ## Деплой
 
 Жодного кроку збірки (`npm run build`) не потрібно — усе готово до миттєвої публікації.
@@ -40,3 +37,8 @@ python3 -m http.server 8080
 ```
 
 Відкрийте `http://localhost:8080` у браузері.
+
+## Ліцензія та атрибуція моделі
+
+Використовуються попередньо навчені ваги **EdgeFace-S** (George et al., [Idiap Research Institute / EdgeFace](https://github.com/otroshi/edgeface), *IEEE T-BIOM 2024*, код під BSD 3-Clause), конвертовані з PyTorch у формат **ONNX** через [yakhyo/edgeface-onnx](https://github.com/yakhyo/edgeface-onnx). Ваги моделі поширюються виключно для некомерційного / навчального використання за ліцензією [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) з урахуванням академічних обмежень датасету WebFace.
+

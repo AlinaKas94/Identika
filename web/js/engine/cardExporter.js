@@ -4,8 +4,8 @@
  * onto Canvas2D and supports clipboard image copy, PNG download, Web Share API, and text copy.
  */
 
-import { PORTRAIT_ASPECT } from './imageUtil.js?v=2.0.0';
-import { TRAIT_LABELS } from './faceEngine.js?v=2.0.0';
+import { PORTRAIT_ASPECT } from './imageUtil.js?v=2.0.1';
+import { TRAIT_LABELS } from './faceEngine.js?v=2.0.1';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;
@@ -401,7 +401,7 @@ export function renderVerticalCard(canvas, first, second, result, cardTheme) {
   });
 
   // Footer: engine label left, Identika brand right
-  const methodLabel = result.engineMode === 'ARCFACE' ? 'EdgeFace-S · WebFace' : 'За рисами · MediaPipe';
+  const methodLabel = result.engineMode === 'ARCFACE' ? 'Нейромодель' : 'За рисами · MediaPipe';
   ctx.font = '600 18px "Inter", system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillStyle = textSecondary;
@@ -577,7 +577,7 @@ export async function shareCardImage(canvas, result, formatSuffix = '') {
 }
 
 export function formatTraitBreakdownText(firstLabel, secondLabel, result) {
-  const methodLabel = result.engineMode === 'ARCFACE' ? 'EdgeFace-S' : 'За рисами';
+  const methodLabel = result.engineMode === 'ARCFACE' ? 'Нейромодель' : 'За рисами';
   const breakdownHeader =
     result.engineMode === 'ARCFACE'
       ? 'Пропорції зон (MediaPipe + HOG):'

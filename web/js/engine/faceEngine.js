@@ -6,7 +6,7 @@
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=2.0.0';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=2.0.1';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
@@ -15,7 +15,14 @@ import {
   cropRegionCanvas,
   renderCroppedPortrait,
   rotateCanvas,
-} from './imageUtil.js?v=2.0.0';
+} from './imageUtil.js?v=2.0.1';
+
+function releaseCanvas(canvas) {
+  if (canvas) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -279,6 +286,8 @@ export class WebFaceEngine {
             }
           } catch {
             // Try tighter crop or fallback below
+          } finally {
+            releaseCanvas(cropped.canvas);
           }
         }
 
@@ -329,23 +338,27 @@ export class WebFaceEngine {
         onStatus?.('Покращуємо фото та шукаємо обличчя ще раз…');
         await new Promise((r) => setTimeout(r, 0));
         const prepared = createDetectionFallbackCanvas(workingCanvas, variant);
-        const attempt = await this.detectFacesWithFullRange(
-          prepared.canvas,
-          sensitive || landmarker,
-          sensitive,
-          { allowKeypointFallback: false }
-        );
-        if (attempt.length) {
-          const pw = workingCanvas.width;
-          const ph = workingCanvas.height;
-          foundFaces = attempt.map((f) => {
-            const mappedLm = f.mappedLm.map((p) => prepared.mapBack(p.x, p.y));
-            const box = computeBoundingBox(mappedLm, pw, ph);
-            return { ...f, mappedLm, box, fiveLandmarksOverride: null };
-          });
-          usedAutoEnhance = true;
-          detectionVariant = variant;
-          break;
+        try {
+          const attempt = await this.detectFacesWithFullRange(
+            prepared.canvas,
+            sensitive || landmarker,
+            sensitive,
+            { allowKeypointFallback: false }
+          );
+          if (attempt.length) {
+            const pw = workingCanvas.width;
+            const ph = workingCanvas.height;
+            foundFaces = attempt.map((f) => {
+              const mappedLm = f.mappedLm.map((p) => prepared.mapBack(p.x, p.y));
+              const box = computeBoundingBox(mappedLm, pw, ph);
+              return { ...f, mappedLm, box, fiveLandmarksOverride: null };
+            });
+            usedAutoEnhance = true;
+            detectionVariant = variant;
+            break;
+          }
+        } finally {
+          releaseCanvas(prepared.canvas);
         }
       }
     }
@@ -370,6 +383,7 @@ export class WebFaceEngine {
           detectionVariant = `rotated_${deg}`;
           break;
         }
+        releaseCanvas(rotated);
       }
     }
 
@@ -391,6 +405,8 @@ export class WebFaceEngine {
           offsetX: 0,
           offsetY: 0,
         });
+        const thumbUrl = createThumbnailDataUrl(thumbCanvas);
+        releaseCanvas(thumbCanvas);
         return {
           area: box.width * box.height,
           box,
@@ -404,7 +420,7 @@ export class WebFaceEngine {
           pose,
           fiveLandmarks,
           autoCropRectNorm,
-          thumbUrl: createThumbnailDataUrl(thumbCanvas),
+          thumbUrl,
           features: null,
           arcFaceAvailable: null,
         };
@@ -563,7 +579,7 @@ export class WebFaceEngine {
         summary = 'Помірна схожість: є окремі спільні риси або близький типаж, але є помітні відмінності.';
       } else {
         summary = hasEngineDivergence
-          ? 'За оцінкою EdgeFace-S, обличчя помітно відрізняються — найімовірніше, це різні люди (навіть за схожих загальних пропорцій).'
+          ? 'За оцінкою нейромоделі, обличчя помітно відрізняються — найімовірніше, це різні люди (навіть за схожих загальних пропорцій).'
           : 'Риси обличчя помітно відрізняються — найімовірніше, це різні люди.';
       }
     } else if (topZonesText) {

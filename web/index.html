@@ -12,7 +12,7 @@
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <meta
       name="description"
-      content="Identika — локальне порівняння портретів прямо у браузері. Аналіз рис обличчя через EdgeFace-S та геометрію без завантаження фото на сервер."
+      content="Identika — локальне порівняння портретів прямо у браузері. Аналіз рис обличчя через нейромодель та геометрію без завантаження фото на сервер."
     />
     <title>Identika — Порівняння портретів</title>
     <link rel="icon" type="image/jpeg" href="./assets/identika_emblem.jpg" />
@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=2.0.0" />
+    <link rel="stylesheet" href="./styles.css?v=2.0.1" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -715,7 +715,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 2.0.0</span>
+              <span class="version-pill">Версія 2.0.1</span>
             </div>
           </div>
           <button
@@ -836,6 +836,40 @@
             Спробувати завантажити EdgeFace-S ще раз
           </button>
 
+          <p
+            style="
+              margin: 0 0 4px;
+              font-size: 11.5px;
+              line-height: 1.45;
+              color: var(--text-secondary);
+              text-align: center;
+              opacity: 0.85;
+            "
+          >
+            Модель: <strong>EdgeFace-S</strong> (George et al.,
+            <a
+              href="https://github.com/otroshi/edgeface"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="color: inherit; text-decoration: underline"
+              >Idiap Research Institute</a
+            >, конвертовано з PyTorch у ONNX через
+            <a
+              href="https://github.com/yakhyo/edgeface-onnx"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="color: inherit; text-decoration: underline"
+              >yakhyo/edgeface-onnx</a
+            >). Ваги поширюються за ліцензією
+            <a
+              href="https://creativecommons.org/licenses/by-nc-sa/4.0/"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="color: inherit; text-decoration: underline"
+              >CC BY-NC-SA 4.0</a
+            >.
+          </p>
+
           <button
             id="about-done-btn"
             type="button"
@@ -937,6 +971,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=2.0.0"></script>
+    <script type="module" src="./js/app.js?v=2.0.1"></script>
   </body>
 </html>
