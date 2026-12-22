@@ -4,8 +4,8 @@
  * onto Canvas2D and supports clipboard image copy, PNG download, Web Share API, and text copy.
  */
 
-import { PORTRAIT_ASPECT } from './imageUtil.js?v=2.0.1';
-import { TRAIT_LABELS } from './faceEngine.js?v=2.0.1';
+import { PORTRAIT_ASPECT } from './imageUtil.js?v=2.1.0';
+import { TRAIT_LABELS } from './faceEngine.js?v=2.1.0';
 
 export const CARD_WIDTH = 1600;
 export const CARD_HEIGHT = 900;
@@ -174,15 +174,25 @@ export function renderHorizontalCard(canvas, first, second, result, cardTheme) {
   ctx.strokeStyle = borderColor;
   ctx.stroke();
 
-  // Footer brand & summary
+  // Footer: summary left, engine label + Identika brand right (matches vertical 3:4 card)
+  const methodLabel = result.engineMode === 'ARCFACE' ? 'Нейромодель' : 'За рисами · MediaPipe';
   const brandText = 'Identika';
+  const sepText = ' · ';
+  ctx.textBaseline = 'alphabetic';
+
   ctx.font = '700 20px "Inter", system-ui, sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillStyle = textSecondary;
+  ctx.fillStyle = indigo;
   const brandWidth = ctx.measureText(brandText).width;
   ctx.fillText(brandText, CARD_WIDTH - 104, CARD_HEIGHT - 74);
 
-  const maxSummaryW = Math.max(160, CARD_WIDTH - 208 - brandWidth - 28);
+  ctx.font = '600 18px "Inter", system-ui, sans-serif';
+  ctx.fillStyle = textSecondary;
+  const rightMetaText = `${methodLabel}${sepText}`;
+  const metaWidth = ctx.measureText(rightMetaText).width;
+  ctx.fillText(rightMetaText, CARD_WIDTH - 104 - brandWidth, CARD_HEIGHT - 74);
+
+  const maxSummaryW = Math.max(160, CARD_WIDTH - 208 - brandWidth - metaWidth - 36);
   ctx.font = '400 21px "Inter", system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillStyle = textSecondary;

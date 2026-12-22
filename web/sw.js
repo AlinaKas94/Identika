@@ -1,5 +1,5 @@
 /**
- * Identika Web — Offline Service Worker (v2.0.1)
+ * Identika Web — Offline Service Worker (v2.1.0)
  *
  * Uses two separate caches:
  *   1. APP_CACHE    — versioned static app shell (HTML, CSS, JS, fonts, emblem)
@@ -8,25 +8,26 @@
  *                     so minor UI updates never force re-downloading ~15+ MB of models.
  */
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1.0';
 const APP_CACHE = `identika-app-v${APP_VERSION}`;
 const MODELS_CACHE = 'identika-models-v1';
+const ACTIVE_ONNX_FILE = 'edgeface_s_gamma_05.onnx';
 
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=2.0.1',
+  './styles.css?v=2.1.0',
   './manifest.webmanifest',
   './assets/identika_emblem.jpg',
   './assets/manrope.ttf',
   './assets/inter.ttf',
-  './js/app.js?v=2.0.1',
-  './js/engine/imageUtil.js?v=2.0.1',
-  './js/engine/arcFaceEmbedder.js?v=2.0.1',
-  './js/engine/faceEngine.js?v=2.0.1',
-  './js/engine/cardExporter.js?v=2.0.1',
-  './js/engine/historyStore.js?v=2.0.1',
-  './js/engine/analytics.js?v=2.0.1',
+  './js/app.js?v=2.1.0',
+  './js/engine/imageUtil.js?v=2.1.0',
+  './js/engine/arcFaceEmbedder.js?v=2.1.0',
+  './js/engine/faceEngine.js?v=2.1.0',
+  './js/engine/cardExporter.js?v=2.1.0',
+  './js/engine/historyStore.js?v=2.1.0',
+  './js/engine/analytics.js?v=2.1.0',
 ];
 
 const IMMUTABLE_MODEL_RE = /\.(onnx|tflite|task|wasm|ttf|woff2)(\?|$)/i;
@@ -54,14 +55,36 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then(async (keys) => {
+    (async () => {
+      const keys = await caches.keys();
       await Promise.all(
         keys
           .filter((key) => key.startsWith('identika-app-') && key !== APP_CACHE)
           .map((key) => caches.delete(key))
       );
+
+      // Remove obsolete local .onnx models (e.g. w600k_mbf.onnx) from persistent MODELS_CACHE
+      try {
+        const modelsCache = await caches.open(MODELS_CACHE);
+        const requests = await modelsCache.keys();
+        await Promise.all(
+          requests
+            .filter((req) => {
+              try {
+                const { pathname } = new URL(req.url);
+                return pathname.toLowerCase().endsWith('.onnx') && !pathname.endsWith(`/${ACTIVE_ONNX_FILE}`);
+              } catch {
+                return false;
+              }
+            })
+            .map((req) => modelsCache.delete(req))
+        );
+      } catch {
+        // Ignore cache cleanup errors
+      }
+
       await self.clients.claim();
-    })
+    })()
   );
 });
 

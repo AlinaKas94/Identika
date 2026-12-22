@@ -6,7 +6,7 @@
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=2.0.1';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=2.1.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
@@ -15,7 +15,7 @@ import {
   cropRegionCanvas,
   renderCroppedPortrait,
   rotateCanvas,
-} from './imageUtil.js?v=2.0.1';
+} from './imageUtil.js?v=2.1.0';
 
 function releaseCanvas(canvas) {
   if (canvas) {

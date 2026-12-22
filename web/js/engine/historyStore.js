@@ -352,3 +352,21 @@ export async function clearHistoryEntries() {
     return false;
   }
 }
+
+export async function restoreHistoryEntries(entries) {
+  const db = await openHistoryDb();
+  if (!db || !Array.isArray(entries) || !entries.length) return false;
+  try {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const { keep } = trimHistoryEntries(entries, MAX_HISTORY_ENTRIES);
+    for (const entry of keep) {
+      if (entry && entry.id) store.put(entry);
+    }
+    await txDone(tx);
+    return true;
+  } catch (err) {
+    console.warn('History restore failed:', err);
+    return false;
+  }
+}

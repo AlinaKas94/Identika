@@ -1808,15 +1808,56 @@ svg {
   font-size: 13px;
   font-weight: 500;
   width: max-content;
-  max-width: min(92vw, 460px);
+  max-width: min(92vw, 480px);
   text-align: center;
   box-shadow: var(--shadow-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.snackbar.has-action {
+  padding: 6px 10px 6px 16px;
+  text-align: left;
 }
 
 .snackbar.visible {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+.snackbar.visible.has-action {
+  pointer-events: auto;
+}
+
+.snackbar-text {
+  line-height: 1.35;
+}
+
+.snackbar-action {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #9fb0ff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.snackbar-action:hover {
+  background: rgba(159, 176, 255, 0.14);
+}
+
+.snackbar-action:focus-visible {
+  outline: 2px solid #9fb0ff;
+  outline-offset: 1px;
 }
 
 /* Mobile sheet grab handle (hidden on desktop) */

@@ -13,9 +13,9 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=2.0.1';
-import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.0.1';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.0.1';
+} from './engine/imageUtil.js?v=2.1.0';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.1.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.1.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -24,7 +24,7 @@ import {
   formatTraitBreakdownText,
   renderComparisonCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=2.0.1';
+} from './engine/cardExporter.js?v=2.1.0';
 import {
   MAX_HISTORY_ENTRIES,
   blobToCanvas,
@@ -33,9 +33,10 @@ import {
   deleteHistoryEntry,
   formatHistoryBytesUk,
   listHistoryEntries,
+  restoreHistoryEntries,
   saveHistoryEntry,
-} from './engine/historyStore.js?v=2.0.1';
-import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.0.1';
+} from './engine/historyStore.js?v=2.1.0';
+import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.1.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -122,6 +123,11 @@ let historyThumbUrls = [];
 let historyRenderToken = 0;
 let historyRestoreToken = 0;
 let previewRenderToken = 0;
+let pendingUndoClear = null;
+let pendingUndoClearTimer = null;
+let pendingUndoHistoryBackup = null;
+let pendingUndoHistoryTimer = null;
+let swUpdateShown = false;
 const trackedComparisonKeys = new Set();
 const exportCanvas = document.createElement('canvas');
 
@@ -360,17 +366,41 @@ function formatFacesCount(count) {
   return `${count} осіб`;
 }
 
-function showSnackbar(message) {
+function showSnackbar(message, options = {}) {
+  const { actionLabel = null, onAction = null, durationMs = actionLabel ? 5500 : 2600 } = options;
   const exportVisible = !els.exportBar.classList.contains('hidden');
   els.snackbar.style.bottom = exportVisible
     ? 'calc(88px + env(safe-area-inset-bottom))'
     : 'calc(24px + env(safe-area-inset-bottom))';
-  els.snackbar.textContent = message;
+
+  els.snackbar.textContent = '';
+  const textSpan = document.createElement('span');
+  textSpan.className = 'snackbar-text';
+  textSpan.textContent = message;
+  els.snackbar.appendChild(textSpan);
+
+  const hasAction = Boolean(actionLabel && typeof onAction === 'function');
+  els.snackbar.classList.toggle('has-action', hasAction);
+  if (hasAction) {
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'snackbar-action';
+    actionBtn.textContent = actionLabel;
+    actionBtn.addEventListener('click', () => {
+      clearTimeout(snackbarTimer);
+      els.snackbar.classList.remove('visible');
+      onAction();
+    });
+    els.snackbar.appendChild(actionBtn);
+  }
+
   els.snackbar.classList.add('visible');
   clearTimeout(snackbarTimer);
-  snackbarTimer = setTimeout(() => {
-    els.snackbar.classList.remove('visible');
-  }, 2600);
+  if (durationMs > 0) {
+    snackbarTimer = setTimeout(() => {
+      els.snackbar.classList.remove('visible');
+    }, durationMs);
+  }
 }
 
 function openMultiPicker() {
@@ -393,6 +423,7 @@ function addFiles(fileList) {
   const files = Array.from(fileList || []).filter((f) => isSupportedImageFile(f));
   if (!files.length) return;
 
+  finalizePendingUndoClear();
   historyRestoreToken++;
   if (state.historySnapshot) clearHistorySnapshot();
   const newEntries = files.map((file) => ({
@@ -501,20 +532,72 @@ function clearHistorySnapshot() {
   state.historySnapshot = null;
 }
 
-function clearAll() {
-  historyRestoreToken++;
-  clearTimeout(historySaveTimer);
-  clearTimeout(state.copiedTraitsTimer);
-  state.copiedTraitsRecently = false;
-  clearHistorySnapshot();
-  const toRelease = [...state.persons];
-  state.persons = [];
-  for (const p of toRelease) {
+function finalizePendingUndoClear() {
+  if (pendingUndoClearTimer) {
+    clearTimeout(pendingUndoClearTimer);
+    pendingUndoClearTimer = null;
+  }
+  if (!pendingUndoClear) return;
+  const parked = pendingUndoClear;
+  pendingUndoClear = null;
+  const snap = parked.historySnapshot;
+  if (snap) {
+    if (snap.first?.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(snap.first.croppedUrl);
+    if (snap.second?.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(snap.second.croppedUrl);
+    releaseCanvas(snap.first?.croppedCanvas);
+    releaseCanvas(snap.second?.croppedCanvas);
+  }
+  for (const p of parked.persons) {
     p.analysisToken = (p.analysisToken || 0) + 1;
     if (p.croppedUrl?.startsWith('blob:')) URL.revokeObjectURL(p.croppedUrl);
     releaseUnsharedPersonCanvases(p);
   }
-  state.results.clear();
+  parked.results.clear();
+}
+
+function undoClearAll() {
+  if (!pendingUndoClear) return;
+  if (pendingUndoClearTimer) {
+    clearTimeout(pendingUndoClearTimer);
+    pendingUndoClearTimer = null;
+  }
+  const restored = pendingUndoClear;
+  pendingUndoClear = null;
+  state.persons = restored.persons;
+  state.results = restored.results;
+  state.activePair = restored.activePair;
+  state.nextPersonNumber = restored.nextPersonNumber;
+  state.historySnapshot = restored.historySnapshot;
+  for (const p of state.persons) {
+    if (p.status === 'ANALYZING') {
+      enqueuePersonAnalysis(p);
+    }
+  }
+  renderAll();
+  showSnackbar('Порівняння відновлено');
+}
+
+function clearAll() {
+  const hadAnything = state.persons.length > 0 || Boolean(state.historySnapshot);
+  if (!hadAnything) return;
+
+  finalizePendingUndoClear();
+  historyRestoreToken++;
+  clearTimeout(historySaveTimer);
+  clearTimeout(state.copiedTraitsTimer);
+  state.copiedTraitsRecently = false;
+
+  pendingUndoClear = {
+    persons: [...state.persons],
+    results: new Map(state.results),
+    activePair: state.activePair,
+    nextPersonNumber: state.nextPersonNumber,
+    historySnapshot: state.historySnapshot,
+  };
+
+  state.historySnapshot = null;
+  state.persons = [];
+  state.results = new Map();
   state.activePair = null;
   state.nextPersonNumber = 1;
   closeCropModal();
@@ -523,6 +606,13 @@ function clearAll() {
   closePreviewModal();
   closeMatrixModal();
   renderAll();
+
+  pendingUndoClearTimer = setTimeout(finalizePendingUndoClear, 5500);
+  showSnackbar('Порівняння очищено', {
+    actionLabel: 'Відмінити',
+    onAction: undoClearAll,
+    durationMs: 5500,
+  });
 }
 
 function enqueueQueuedTask(task) {
@@ -2241,6 +2331,7 @@ async function restoreHistorySnapshot(entry) {
     const firstUrl = URL.createObjectURL(entry.firstBlob);
     const secondUrl = URL.createObjectURL(entry.secondBlob);
 
+    finalizePendingUndoClear();
     clearTimeout(historySaveTimer);
     clearTimeout(state.copiedTraitsTimer);
     state.copiedTraitsRecently = false;
@@ -2377,9 +2468,37 @@ function initEvents() {
   els.historyClearBtn.addEventListener('click', async () => {
     els.historyClearBtn.disabled = true;
     try {
+      const backup = await listHistoryEntries();
       await clearHistoryEntries();
       await renderHistoryModal();
-      showSnackbar('Історію порівнянь очищено');
+      if (pendingUndoHistoryTimer) clearTimeout(pendingUndoHistoryTimer);
+      pendingUndoHistoryBackup = backup.length ? backup : null;
+      if (pendingUndoHistoryBackup) {
+        pendingUndoHistoryTimer = setTimeout(() => {
+          pendingUndoHistoryBackup = null;
+          pendingUndoHistoryTimer = null;
+        }, 5500);
+        showSnackbar('Історію порівнянь очищено', {
+          actionLabel: 'Відмінити',
+          onAction: async () => {
+            if (!pendingUndoHistoryBackup) return;
+            const entriesToRestore = pendingUndoHistoryBackup;
+            pendingUndoHistoryBackup = null;
+            if (pendingUndoHistoryTimer) {
+              clearTimeout(pendingUndoHistoryTimer);
+              pendingUndoHistoryTimer = null;
+            }
+            const ok = await restoreHistoryEntries(entriesToRestore);
+            if (!els.historyModal.classList.contains('hidden')) {
+              await renderHistoryModal();
+            }
+            showSnackbar(ok ? 'Історію відновлено' : 'Не вдалося відновити історію');
+          },
+          durationMs: 5500,
+        });
+      } else {
+        showSnackbar('Історію порівнянь очищено');
+      }
     } finally {
       els.historyClearBtn.disabled = false;
     }
@@ -2869,6 +2988,18 @@ function registerServiceWorker() {
   const isLocal =
     location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (location.protocol !== 'https:' && !isLocal) return;
+
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || swUpdateShown) return;
+    swUpdateShown = true;
+    swReady = true;
+    showSnackbar('Доступне оновлення сайту', {
+      actionLabel: 'Оновити',
+      onAction: () => location.reload(),
+      durationMs: 0,
+    });
+  });
 
   window.addEventListener('load', () => {
     navigator.serviceWorker
