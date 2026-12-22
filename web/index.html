@@ -20,7 +20,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=1.4.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.5.0" />
     <script>
       // Prevent flash of wrong theme before module boots
       (function () {
@@ -570,7 +570,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 1.4.0</span>
+              <span class="version-pill">Версія 1.5.0</span>
             </div>
           </div>
           <button
@@ -616,8 +616,9 @@
               <span>Два способи порівняння</span>
             </div>
             <p>
-              • <strong>ArcFace</strong> — нейромережа MobileNetV2 (512-d, LiteRT Web), яка найкраще
-              впізнає людей навіть за різного світла чи легкого повороту голови.<br />
+              • <strong>ArcFace</strong> — нейромережа MobileFaceNet WebFace600K (512-d, FP32,
+              ONNX Runtime Web), яка точніше розділяє схожих людей і впізнає обличчя навіть за
+              різного світла чи легкого повороту голови.<br />
               • <strong>За рисами</strong> — геометричний алгоритм за 478 точками MediaPipe та
               128-d дескриптором градієнтів (HOG), що працює миттєво й без нейромережі.
             </p>
@@ -643,7 +644,9 @@
               • до 34% — невисока схожість: найімовірніше, це різні люди.<br /><br />
               Важливо: у режимі <strong>ArcFace</strong> головний відсоток рахує нейромережа, а 5
               шкал зон нижче завжди показують окремо геометрію пропорцій — у різних людей вони
-              можуть бути вищими за підсумковий результат.
+              можуть бути вищими за підсумковий результат. Сирий індекс <strong>Cosine</strong>
+              поточної пари показується вгорі цього вікна (для ArcFace WebFace600K: зазвичай
+              &lt; 0.35 — різні люди, 0.40–0.55 — межова зона / родичі, &gt; 0.55 — одна людина).
             </p>
           </div>
 
@@ -698,6 +701,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=1.4.0"></script>
+    <script type="module" src="./js/app.js?v=1.5.0"></script>
   </body>
 </html>

@@ -6,9 +6,9 @@
 
 - `index.html`, `styles.css` — адаптивний інтерфейс у світлій, темній і системній темах зі шрифтами **Manrope** та **Inter**.
 - `js/engine/faceEngine.js` — виявлення обличчя й 478 контурних точок (**MediaPipe FaceLandmarker**), геометрія 5 зон обличчя та 128-d HOG-дескриптор.
-- `js/engine/arcFaceEmbedder.js` — запуск квантованої моделі **ArcFace MobileNetV2 (512-d, UINT8)** через **LiteRT.js** (WebGPU з резервом на WASM без потреби у `SharedArrayBuffer` / COOP/COEP заголовках).
+- `js/engine/arcFaceEmbedder.js` — запуск моделі **ArcFace MobileFaceNet WebFace600K (512-d, FP32)** через **ONNX Runtime Web** (однопотоковий WASM без потреби у `SharedArrayBuffer` / COOP/COEP заголовках).
 - `js/engine/cardExporter.js` — генерація горизонтальної картки `1600×900` (16:9), копіювання PNG у буфер обміну, завантаження та Web Share API.
-- `assets/` — шрифти, емблема та модель `arcface_ms1m_quant.tflite` (13 МБ).
+- `assets/` — шрифти, емблема та модель `w600k_mbf.onnx` (13.6 МБ).
 
 ## Деплой
 

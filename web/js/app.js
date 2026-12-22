@@ -13,8 +13,8 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=1.4.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.4.0';
+} from './engine/imageUtil.js?v=1.5.0';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=1.5.0';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -23,7 +23,7 @@ import {
   formatTraitBreakdownText,
   renderHorizontalCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=1.4.0';
+} from './engine/cardExporter.js?v=1.5.0';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
@@ -1355,6 +1355,10 @@ function openAboutModal() {
   const result = getActiveResult();
   if (result) {
     const methodLabel = result.engineMode === 'ARCFACE' ? 'ArcFace' : 'За рисами';
+    const cosineBlock =
+      typeof result.metrics?.cosineSimilarity === 'number'
+        ? `<div data-testid="about_raw_cosine"><div class="metric-label">Cosine</div><div class="metric-value">${result.metrics.cosineSimilarity.toFixed(3)}</div></div>`
+        : '';
     const timeBlock =
       typeof result.metrics?.avgInferenceMs === 'number'
         ? `<div><div class="metric-label">Час аналізу</div><div class="metric-value">${result.metrics.avgInferenceMs} мс</div></div>`
@@ -1373,6 +1377,7 @@ function openAboutModal() {
           <div class="metric-label">Схожість</div>
           <div class="metric-value">${result.overallPercent}%</div>
         </div>
+        ${cosineBlock}
         ${timeBlock}
       </div>
       ${altBlock}

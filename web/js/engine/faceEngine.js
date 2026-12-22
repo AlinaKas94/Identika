@@ -2,11 +2,11 @@
  * Browser port of OfflineFaceEngine.kt
  * Combines:
  * 1. MediaPipe FaceLandmarker (478 facial landmarks + transformation matrix for pose)
- * 2. Bundled LiteRT ArcFace MobileNetV2 (512-d L2-normalized embedding)
+ * 2. Bundled ONNX ArcFace MobileFaceNet (w600k_mbf, WebFace600K, 512-d FP32)
  * 3. Geometric contour ratios + 128-d aligned HOG-style gradient descriptor
  */
 
-import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.4.0';
+import { ArcFaceEmbedder, EMBEDDING_DIM } from './arcFaceEmbedder.js?v=1.5.0';
 import {
   clamp,
   computeHeadAndShouldersCropNorm,
@@ -15,7 +15,7 @@ import {
   cropRegionCanvas,
   renderCroppedPortrait,
   rotateCanvas,
-} from './imageUtil.js?v=1.4.0';
+} from './imageUtil.js?v=1.5.0';
 
 const MEDIAPIPE_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -63,19 +63,26 @@ const TRAIT_GENITIVE = {
 };
 
 /**
- * Exact calibration curve from OfflineFaceEngine.kt
+ * Stricter cosine-to-percent calibration tuned for InsightFace w600k_mbf (WebFace600K):
+ * - Imposters (different people): typically <= 0.25 (5–20%); similar-looking strangers 0.28–0.38 (24–37%)
+ * - Borderline / relatives: 0.40–0.55 (40–70%)
+ * - Same person: 0.55–0.72+ (70–90%), clear frontal pairs 0.72–0.92+ (90–99%)
  */
 export function calibrateArcFaceCosineToPercent(cosSim) {
   const c = clamp(cosSim, -1, 1);
   let pct;
   if (c <= 0.0) {
-    pct = 10 + c * 15;
-  } else if (c <= 0.35) {
-    pct = 10 + (c / 0.35) * 48;
-  } else if (c <= 0.65) {
-    pct = 58 + ((c - 0.35) / 0.3) * 32;
+    pct = 5 + c * 4;
+  } else if (c <= 0.25) {
+    pct = 5 + (c / 0.25) * 15;
+  } else if (c <= 0.4) {
+    pct = 20 + ((c - 0.25) / 0.15) * 20;
+  } else if (c <= 0.55) {
+    pct = 40 + ((c - 0.4) / 0.15) * 30;
+  } else if (c <= 0.72) {
+    pct = 70 + ((c - 0.55) / 0.17) * 20;
   } else {
-    pct = 90 + ((c - 0.65) / 0.25) * 9;
+    pct = 90 + ((c - 0.72) / 0.2) * 9;
   }
   return clamp(Math.round(pct), 1, 99);
 }

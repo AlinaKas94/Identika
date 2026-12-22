@@ -1,20 +1,20 @@
 /**
- * Browser port of ArcFaceEmbedder.kt using LiteRT.js (@litertjs/core)
- * Loads the bundled quantized MobileNetV2 ArcFace model (MS1M, 512-d, UINT8):
- *   Input  [0]: UINT8 [1, 112, 112, 3], RGB 0..255
- *   Output [0]: UINT8 [1, 512], scale=0.04355792701244354, zero_point=127
+ * ArcFace embedder running in the browser via ONNX Runtime Web (WASM).
+ * Uses the bundled official InsightFace WebFace600K MobileFaceNet model (w600k_mbf.onnx, FP32):
+ *   Input  [input.1]: FLOAT32 [1, 3, 112, 112], RGB NCHW normalized (pixel - 127.5) / 127.5
+ *   Output [516]:     FLOAT32 [1, 512], L2-normalized embedding
  *
- * Works on GitHub Pages and Cloudflare Pages without requiring COOP/COEP headers.
+ * Configured with single-threaded WASM so it works on GitHub Pages and Cloudflare Pages
+ * without requiring COOP/COEP headers or SharedArrayBuffer.
  */
 
 export const INPUT_SIZE = 112;
 export const EMBEDDING_DIM = 512;
-const MODEL_URL = './assets/arcface_ms1m_quant.tflite';
-const OUTPUT_SCALE = 0.04355792701244354;
-const OUTPUT_ZERO_POINT = 127;
+const MODEL_URL = './assets/w600k_mbf.onnx';
 
-const LITERT_CDN_ESM = 'https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/+esm';
-const LITERT_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/';
+const ORT_CDN_ESM = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.mjs';
+const ORT_WASM_DIR = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+const PLANE_SIZE = INPUT_SIZE * INPUT_SIZE;
 
 // Canonical InsightFace / ArcFace 112x112 5-point target landmarks
 // [leftEye, rightEye, noseTip, mouthLeft, mouthRight]
@@ -68,20 +68,13 @@ export function estimateSimilarityTransform(src, dst = ARCFACE_REF_POINTS) {
   return { a: sCos, b: sSin, c: -sSin, d: sCos, e: tx, f: ty };
 }
 
-export function dequantizeAndNormalize(rawArray) {
+export function l2Normalize(rawArray) {
   const count = Math.min(rawArray.length, EMBEDDING_DIM);
   const embedding = new Float32Array(EMBEDDING_DIM);
-  const isQuantized =
-    rawArray instanceof Uint8Array ||
-    rawArray instanceof Uint8ClampedArray ||
-    rawArray instanceof Int8Array;
 
   let sumSq = 0;
   for (let i = 0; i < count; i++) {
-    let val = rawArray[i];
-    if (isQuantized) {
-      val = ((val & 0xff) - OUTPUT_ZERO_POINT) * OUTPUT_SCALE;
-    }
+    const val = Number.isFinite(rawArray[i]) ? rawArray[i] : 0;
     embedding[i] = val;
     sumSq += val * val;
   }
@@ -96,22 +89,32 @@ export function dequantizeAndNormalize(rawArray) {
   return embedding;
 }
 
+export function packRgbaToNchwFloat(rgbaData, target = new Float32Array(3 * PLANE_SIZE)) {
+  const invScale = 1 / 127.5;
+  for (let p = 0, i = 0; p < PLANE_SIZE; p++, i += 4) {
+    target[p] = (rgbaData[i] - 127.5) * invScale; // R
+    target[PLANE_SIZE + p] = (rgbaData[i + 1] - 127.5) * invScale; // G
+    target[PLANE_SIZE * 2 + p] = (rgbaData[i + 2] - 127.5) * invScale; // B
+  }
+  return target;
+}
+
 export class ArcFaceEmbedder {
   constructor() {
-    this.litert = null;
-    this.model = null;
-    this.accelerator = null;
+    this.ort = null;
+    this.session = null;
+    this.inputName = 'input.1';
+    this.outputName = '516';
     this.initialized = false;
     this.initFailed = false;
     this.initPromise = null;
     this.errorReason = null;
     this.modelBytes = null;
-    this.runtimeReady = false;
     this.patchCanvas = document.createElement('canvas');
     this.patchCanvas.width = INPUT_SIZE;
     this.patchCanvas.height = INPUT_SIZE;
     this.patchCtx = this.patchCanvas.getContext('2d', { willReadFrequently: true });
-    this.rgbBuffer = new Uint8Array(INPUT_SIZE * INPUT_SIZE * 3);
+    this.nchwBuffer = new Float32Array(3 * PLANE_SIZE);
   }
 
   resetForRetry() {
@@ -128,12 +131,14 @@ export class ArcFaceEmbedder {
       throw new Error(`Модель ArcFace: HTTP ${res.status} (${MODEL_URL})`);
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length < 16) {
-      throw new Error(`Пошкоджений файл моделі (${bytes.length} байт)`);
+    if (bytes.length < 1_000_000) {
+      throw new Error(`Пошкоджений або неповний файл моделі (${bytes.length} байт)`);
     }
-    const magic = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
-    if (magic !== 'TFL3') {
-      throw new Error(`Невірний формат файлу моделі (очікувалось TFL3, отримано "${magic}")`);
+    // ONNX ModelProto starts with field 1 (ir_version, varint tag 0x08)
+    if (bytes[0] !== 0x08) {
+      throw new Error(
+        `Невірний формат файлу моделі ONNX (перший байт 0x${bytes[0].toString(16).padStart(2, '0')})`
+      );
     }
     this.modelBytes = bytes;
     return bytes;
@@ -146,44 +151,32 @@ export class ArcFaceEmbedder {
 
     this.initPromise = (async () => {
       try {
-        onStatus?.('Завантажуємо модель ArcFace (~13 МБ)…');
-        const [mod, modelBytes] = await Promise.all([
-          this.litert ? Promise.resolve(this.litert) : import(/* @vite-ignore */ LITERT_CDN_ESM),
+        onStatus?.('Завантажуємо модель ArcFace WebFace600K (~13.6 МБ)…');
+        const [ortMod, modelBytes] = await Promise.all([
+          this.ort ? Promise.resolve(this.ort) : import(/* @vite-ignore */ ORT_CDN_ESM),
           this.fetchModelBytes(),
         ]);
-        this.litert = mod;
+        this.ort = ortMod;
 
-        // Avoid conflicts with MediaPipe's global Emscripten Module / ModuleFactory
-        if (!this.runtimeReady) {
-          try {
-            if (typeof self !== 'undefined') {
-              self.ModuleFactory = undefined;
-              self.Module = undefined;
-            }
-          } catch {
-            // Ignore read-only globals
-          }
-          try {
-            await mod.loadLiteRt(LITERT_WASM_DIR);
-          } catch (err) {
-            const msg = String(err?.message || err);
-            if (!/already loading|already loaded/i.test(msg)) {
-              throw err;
-            }
-          }
-          this.runtimeReady = true;
-        }
+        // Configure single-threaded WASM so SharedArrayBuffer / COOP-COEP are not required
+        ortMod.env.wasm.wasmPaths = ORT_WASM_DIR;
+        ortMod.env.wasm.numThreads = 1;
+        ortMod.env.wasm.proxy = false;
 
-        // Use XNNPACK WASM directly: UINT8 MobileNetV2 ArcFace compiles reliably
-        // on every desktop & mobile OS without WebGPU shader/quantization failures.
-        const loaded = await mod.loadAndCompile(modelBytes, { accelerator: 'wasm' });
-        this.model = loaded;
-        this.accelerator = 'wasm';
+        // Pass a copy so cached bytes stay intact if session creation ever needs retry
+        const session = await ortMod.InferenceSession.create(modelBytes.slice(), {
+          executionProviders: ['wasm'],
+          graphOptimizationLevel: 'all',
+        });
+
+        this.session = session;
+        this.inputName = session.inputNames?.[0] || 'input.1';
+        this.outputName = session.outputNames?.[0] || '516';
         this.initialized = true;
         this.errorReason = null;
         return true;
       } catch (err) {
-        console.warn('ArcFace Web unavailable, falling back to geometry/HOG:', err);
+        console.warn('ArcFace ONNX unavailable, falling back to geometry/HOG:', err);
         this.errorReason = err?.message || String(err);
         this.initFailed = true;
         return false;
@@ -225,59 +218,53 @@ export class ArcFaceEmbedder {
     }
 
     const imgData = ctx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
-    let j = 0;
-    for (let i = 0; i < imgData.length; i += 4) {
-      this.rgbBuffer[j++] = imgData[i]; // R
-      this.rgbBuffer[j++] = imgData[i + 1]; // G
-      this.rgbBuffer[j++] = imgData[i + 2]; // B
-    }
+    packRgbaToNchwFloat(imgData, this.nchwBuffer);
     return usedFivePoint;
   }
 
   async computeEmbedding(sourceCanvas, faceBox, fiveLandmarks, onStatus) {
     const ok = await this.ensureInitialized(onStatus);
-    if (!ok || !this.model || !this.litert) return null;
+    if (!ok || !this.session || !this.ort) return null;
 
     onStatus?.('Порівнюємо риси обличчя…');
     const usedFivePoint = this.alignFace112(sourceCanvas, faceBox, fiveLandmarks);
-    const { Tensor } = this.litert;
+    const { Tensor } = this.ort;
 
     let inputTensor = null;
-    let outputTensors = null;
+    let outputs = null;
     try {
       const t0 = performance.now();
-      inputTensor = new Tensor(new Uint8Array(this.rgbBuffer), [1, INPUT_SIZE, INPUT_SIZE, 3]);
-      outputTensors = await this.model.run(inputTensor);
-      const outTensor = Array.isArray(outputTensors) ? outputTensors[0] : outputTensors;
-
-      let readable = outTensor;
-      let moved = null;
-      if (this.accelerator === 'webgpu' && typeof outTensor.moveTo === 'function') {
-        moved = await outTensor.moveTo('wasm');
-        readable = moved;
+      inputTensor = new Tensor('float32', new Float32Array(this.nchwBuffer), [
+        1,
+        3,
+        INPUT_SIZE,
+        INPUT_SIZE,
+      ]);
+      outputs = await this.session.run({ [this.inputName]: inputTensor });
+      const outTensor = outputs[this.outputName] || Object.values(outputs)[0];
+      if (!outTensor?.data) {
+        throw new Error('Порожній вихід моделі ArcFace');
       }
 
-      const raw = readable.toTypedArray();
-      const embedding = dequantizeAndNormalize(raw);
+      const embedding = l2Normalize(outTensor.data);
       const inferenceMs = Math.max(1, Math.round(performance.now() - t0));
 
-      if (moved?.delete) moved.delete();
       return {
         embedding,
         inferenceMs,
         usedFivePointAlignment: usedFivePoint,
       };
     } catch (err) {
-      console.warn('ArcFace inference error:', err);
+      console.warn('ArcFace ONNX inference error:', err);
       this.errorReason = err?.message || String(err);
       return null;
     } finally {
       try {
-        inputTensor?.delete?.();
-        if (Array.isArray(outputTensors)) {
-          outputTensors.forEach((t) => t?.delete?.());
-        } else {
-          outputTensors?.delete?.();
+        inputTensor?.dispose?.();
+        if (outputs) {
+          for (const tensor of Object.values(outputs)) {
+            tensor?.dispose?.();
+          }
         }
       } catch {
         // Ignore tensor cleanup failures
@@ -288,14 +275,14 @@ export class ArcFaceEmbedder {
   getStatusLabel() {
     if (this.initialized) {
       return this.errorReason
-        ? `ArcFace LiteRT (${this.accelerator.toUpperCase()}) — помилка: ${this.errorReason}`
-        : `ArcFace LiteRT (${this.accelerator.toUpperCase()})`;
+        ? `ArcFace WebFace600K (ONNX FP32) — помилка: ${this.errorReason}`
+        : 'ArcFace WebFace600K (ONNX FP32)';
     }
     if (this.initFailed) {
       return this.errorReason
         ? `ArcFace недоступний (${this.errorReason}) — активний режим «За рисами»`
         : 'ArcFace недоступний — активний режим «За рисами»';
     }
-    return 'ArcFace буде завантажено при першому аналізі';
+    return 'ArcFace WebFace600K буде завантажено при першому аналізі';
   }
 }
