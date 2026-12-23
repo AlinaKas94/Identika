@@ -2,6 +2,11 @@
 <html lang="uk">
   <head>
     <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://gc.zgo.at; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://alik.goatcounter.com; font-src 'self' data:; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com https://alik.goatcounter.com blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#f7f8fa" id="meta-theme-color" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -20,21 +25,8 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="preload" href="./assets/manrope.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./assets/inter.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="stylesheet" href="./styles.css?v=2.1.0" />
-    <script>
-      // Prevent flash of wrong theme before module boots
-      (function () {
-        try {
-          var mode = localStorage.getItem('identika.themeMode') || 'SYSTEM';
-          var isDark =
-            mode === 'DARK' ||
-            (mode === 'SYSTEM' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
-          var meta = document.getElementById('meta-theme-color');
-          if (meta) meta.setAttribute('content', isDark ? '#0d0f14' : '#f7f8fa');
-        } catch (e) {}
-      })();
-    </script>
+    <link rel="stylesheet" href="./styles.css?v=2.1.1" />
+    <script src="./js/theme-init.js?v=2.1.1"></script>
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -715,7 +707,7 @@
             />
             <div>
               <h2 id="about-modal-title" class="modal-title-lg">Identika Web</h2>
-              <span class="version-pill">Версія 2.1.0</span>
+              <span class="version-pill">Версія 2.1.1</span>
             </div>
           </div>
           <button
@@ -971,6 +963,6 @@
       </div>
     </div>
 
-    <script type="module" src="./js/app.js?v=2.1.0"></script>
+    <script type="module" src="./js/app.js?v=2.1.1"></script>
   </body>
 </html>

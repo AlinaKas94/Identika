@@ -13,9 +13,9 @@ import {
   isSupportedImageFile,
   renderCroppedPortrait,
   rotateCanvas,
-} from './engine/imageUtil.js?v=2.1.0';
-import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.1.0';
-import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.1.0';
+} from './engine/imageUtil.js?v=2.1.1';
+import { renderAlignedOverlayPortrait } from './engine/arcFaceEmbedder.js?v=2.1.1';
+import { TRAIT_LABELS, WebFaceEngine } from './engine/faceEngine.js?v=2.1.1';
 import {
   copyCardImageToClipboard,
   copyTextToClipboard,
@@ -24,7 +24,7 @@ import {
   formatTraitBreakdownText,
   renderComparisonCard,
   shareCardImage,
-} from './engine/cardExporter.js?v=2.1.0';
+} from './engine/cardExporter.js?v=2.1.1';
 import {
   MAX_HISTORY_ENTRIES,
   blobToCanvas,
@@ -35,8 +35,8 @@ import {
   listHistoryEntries,
   restoreHistoryEntries,
   saveHistoryEntry,
-} from './engine/historyStore.js?v=2.1.0';
-import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.1.0';
+} from './engine/historyStore.js?v=2.1.1';
+import { initAnalytics, trackEvent } from './engine/analytics.js?v=2.1.1';
 
 const STORAGE_KEYS = {
   theme: 'identika.themeMode',
